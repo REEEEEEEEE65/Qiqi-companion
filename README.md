@@ -58,3 +58,15 @@ Das Charaktermenü enthält Regler für Kritikbereitschaft, Sturheit, Sarkasmus,
 ### NSFW-Mood (Horny)
 
 In den Einstellungen kann der NSFW-Modus lokal aktiviert werden. Erst dann wird der zusätzliche Mood `horny` im Reaktionsbild-Manager angeboten und dem lokalen Sprachmodell als erlaubte Stimmung mitgegeben. Beim Deaktivieren wird ein aktiver `horny`-Mood auf `neutral` zurückgesetzt. Der Mood steuert die Reaktionsbild-Zuordnung und die Tonalität; er schaltet keine separaten Modellgewichte oder Inhalte frei.
+
+
+## Persönlichkeit, Systemzeit und automatisches Langzeitgedächtnis (aktualisiert)
+Der stabile Charakterkern liegt getrennt vom konkreten Modell in `src/personality.ts`. Das Modell kann ausgetauscht werden, ohne Charakterprofil und Gedächtnisstruktur neu zu schreiben. Bei jeder Nachricht erhält das Modell das lokale Datum, die lokale Uhrzeit, die Tagesphase, die aktuelle Stimmung, Beziehungswerte und die letzten Gesprächsnachrichten. Die Tagesphase verändert nur den Ton leicht und ersetzt nicht den Charakterkern.
+
+Das Modell kann bis zu zwei neue, kurze und langfristig relevante Erinnerungen pro Antwort im JSON-Feld `memoriesToSave` vorschlagen. Diese werden lokal in `localStorage` gespeichert und im Erinnerungsfenster angezeigt/löschbar. Die Extraktion erfolgt durch das lokale Modell und ist nicht fehlerfrei; Vorschläge sollten gelegentlich geprüft werden. Keine Cloud wird dafür verwendet.
+
+## Modell
+Standardmodell ist `Qwen3-4B-Q4_K_M` aus `ggml-org/Qwen3-4B-GGUF` (ungefähr 2,5 GB). Der alte 1.7B-Modellbestand bleibt auf dem Gerät erhalten und wird nicht automatisch gelöscht. Nach erfolgreichem Test kann die alte GGUF-Datei manuell entfernt werden. Startkonfiguration: 20 GPU-Layer und 4096 Kontext-Tokens; abhängig von GPU-Speicher und Treiber kann eine niedrigere GPU-Layer-Zahl nötig sein.
+
+## Downloader
+Der Downloader prüft, ob der Server HTTP Byte-Ranges anbietet und versucht dann vier parallele Teil-Downloads. Wenn Range-Downloads nicht funktionieren, fällt er auf einen fortsetzbaren Einzel-Download zurück. Die Fortschrittsanzeige meldet übertragene Daten. Parallele Übertragung hängt von Hugging Face/CDN-Unterstützung und der Verbindung ab und garantiert keine höhere Geschwindigkeit.

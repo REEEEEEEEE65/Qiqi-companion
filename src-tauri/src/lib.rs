@@ -1,9 +1,9 @@
-use std::{fs::{self, File}, io::{self, copy, Write}, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{fs::{self, File, OpenOptions}, io::{self, copy, Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicU64, Ordering}}, thread};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-const MODEL_URL: &str = "https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf";
-const MODEL_FILE: &str = "Qwen3-1.7B-Q4_K_M.gguf";
+const MODEL_URL: &str = "https://huggingface.co/ggml-org/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf";
+const MODEL_FILE: &str = "Qwen3-4B-Q4_K_M.gguf";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,29 +16,115 @@ fn progress(app: &AppHandle, message: impl Into<String>) {
 fn download_file(app: &AppHandle, url: &str, destination: &Path, label: &str) -> Result<(), String> {
     if destination.exists() && fs::metadata(destination).map(|m| m.len() > 0).unwrap_or(false) { return Ok(()); }
     if let Some(parent) = destination.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
-    let client = reqwest::blocking::Client::builder().user_agent("Qiqi-Companion/0.2").build().map_err(|e| e.to_string())?;
-    let mut response = client.get(url).send().map_err(|e| format!("Download konnte nicht gestartet werden ({label}): {e}"))?;
-    if !response.status().is_success() { return Err(format!("Download fehlgeschlagen ({label}): HTTP {}", response.status())); }
-    let total = response.content_length().unwrap_or(0);
-    let partial = destination.with_extension(format!("{}.part", destination.extension().and_then(|s| s.to_str()).unwrap_or("bin")));
-    let mut output = File::create(&partial).map_err(|e| e.to_string())?;
-    let mut downloaded: u64 = 0;
-    let mut buffer = [0u8; 1024 * 1024];
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("Qiqi-Companion/0.4")
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(1800))
+        .pool_max_idle_per_host(8)
+        .build().map_err(|e| e.to_string())?;
+
+    // Hugging Face supports byte ranges for large GGUF assets. Use four independent
+    // ranges when advertised; otherwise fall back to a resumable single stream.
+    let head = client.head(url).send().ok();
+    let total = head.as_ref().and_then(|r| r.content_length());
+    let ranges = head.as_ref().and_then(|r| r.headers().get(reqwest::header::ACCEPT_RANGES))
+        .and_then(|v| v.to_str().ok()).map(|v| v.to_ascii_lowercase().contains("bytes")).unwrap_or(false);
+
+    if ranges {
+        if let Some(total) = total.filter(|n| *n > 64 * 1024 * 1024) {
+            let chunks = 4u64;
+            let shared = Arc::new(AtomicU64::new(0));
+            let started = Arc::new(std::time::Instant::now());
+            let mut jobs = Vec::new();
+            for index in 0..chunks {
+                let start = total * index / chunks;
+                let end = (total * (index + 1) / chunks).saturating_sub(1);
+                let part = destination.with_extension(format!("part{index}"));
+                let c = client.clone();
+                let u = url.to_string();
+                let a = app.clone();
+                let l = label.to_string();
+                let counter = shared.clone();
+                let clock = started.clone();
+                jobs.push(thread::spawn(move || -> Result<(), String> {
+                    let mut response = c.get(&u).header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                        .send().map_err(|e| format!("Download-Abschnitt {index} fehlgeschlagen: {e}"))?;
+                    if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                        return Err(format!("Server unterstützt Range-Download nicht zuverlässig (HTTP {}).", response.status()));
+                    }
+                    let mut out = File::create(&part).map_err(|e| e.to_string())?;
+                    let mut buffer = vec![0u8; 2 * 1024 * 1024];
+                    loop {
+                        let n = response.read(&mut buffer).map_err(|e| e.to_string())?;
+                        if n == 0 { break; }
+                        out.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
+                        let done = counter.fetch_add(n as u64, Ordering::Relaxed) + n as u64;
+                        let pct = done.saturating_mul(100) / total;
+                        let seconds = clock.elapsed().as_secs_f64().max(0.1);
+                        let speed = done as f64 / seconds / 1_000_000.0;
+                        progress(&a, format!("{l}: {pct}% · {:.1}/{:.1} GB · {:.1} MB/s", done as f64/1e9, total as f64/1e9, speed));
+                    }
+                    out.flush().map_err(|e| e.to_string())?;
+                    let expected = end - start + 1;
+                    let actual = fs::metadata(&part).map_err(|e| e.to_string())?.len();
+                    if actual != expected { return Err(format!("Download-Abschnitt {index} unvollständig ({actual}/{expected} Bytes).")); }
+                    Ok(())
+                }));
+            }
+            let mut all_ok = true;
+            for job in jobs {
+                match job.join() { Ok(Ok(())) => {}, Ok(Err(_)) | Err(_) => all_ok = false }
+            }
+            if all_ok {
+                let mut output = File::create(destination).map_err(|e| e.to_string())?;
+                for index in 0..chunks {
+                    let part = destination.with_extension(format!("part{index}"));
+                    let mut input = File::open(&part).map_err(|e| e.to_string())?;
+                    copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+                    let _ = fs::remove_file(part);
+                }
+                output.flush().map_err(|e| e.to_string())?;
+                if fs::metadata(destination).map_err(|e| e.to_string())?.len() == total { return Ok(()); }
+                let _ = fs::remove_file(destination);
+            }
+            for index in 0..chunks { let _ = fs::remove_file(destination.with_extension(format!("part{index}"))); }
+            progress(app, format!("{label}: paralleler Download nicht verfügbar, wechsle auf fortsetzbaren Einzel-Download …"));
+        }
+    }
+
+    let partial = destination.with_extension("download.part");
+    let mut existing = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+    let mut request = client.get(url);
+    if existing > 0 { request = request.header(reqwest::header::RANGE, format!("bytes={existing}-")); }
+    let mut response = request.send().map_err(|e| format!("Download konnte nicht gestartet werden ({label}): {e}"))?;
+    if existing > 0 && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        let _ = fs::remove_file(&partial);
+        existing = 0;
+        response = client.get(url).send().map_err(|e| format!("Download konnte nicht neu gestartet werden ({label}): {e}"))?;
+    }
+    if !response.status().is_success() && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(format!("Download fehlgeschlagen ({label}): HTTP {}", response.status()));
+    }
+    let total = response.content_length().unwrap_or(0) + existing;
+    let mut output = OpenOptions::new().create(true).append(existing > 0).write(true).open(&partial).map_err(|e| e.to_string())?;
+    let mut downloaded = existing;
+    let download_started = std::time::Instant::now();
+    let mut last_report = std::time::Instant::now();
+    let mut buffer = vec![0u8; 4 * 1024 * 1024];
     loop {
-        use std::io::Read;
-        let count = response.read(&mut buffer).map_err(|e| format!("Download unterbrochen ({label}): {e}"))?;
+        let count = response.read(&mut buffer).map_err(|e| format!("Download unterbrochen ({label}); Teil-Datei bleibt für Fortsetzung erhalten: {e}"))?;
         if count == 0 { break; }
-        io::Write::write_all(&mut output, &buffer[..count]).map_err(|e| e.to_string())?;
+        output.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
         downloaded += count as u64;
-        if total > 0 {
-            let percent = downloaded.saturating_mul(100) / total;
-            progress(app, format!("{label}: {percent}% ({:.2} / {:.2} GB)", downloaded as f64 / 1e9, total as f64 / 1e9));
-        } else {
-            progress(app, format!("{label}: {:.2} GB heruntergeladen", downloaded as f64 / 1e9));
+        if last_report.elapsed() >= std::time::Duration::from_millis(500) {
+            let percent = if total > 0 { downloaded.saturating_mul(100) / total } else { 0 };
+            let speed = downloaded.saturating_sub(existing) as f64 / download_started.elapsed().as_secs_f64().max(0.1) / 1_000_000.0;
+            progress(app, format!("{label}: {percent}% · {:.1}/{:.1} GB · {:.1} MB/s", downloaded as f64/1e9, total as f64/1e9, speed));
+            last_report = std::time::Instant::now();
         }
     }
     output.flush().map_err(|e| e.to_string())?;
-    if total > 0 && downloaded != total { let _ = fs::remove_file(&partial); return Err(format!("Download unvollständig ({label}): {downloaded} von {total} Bytes.")); }
+    if total > 0 && downloaded != total { return Err(format!("Download unvollständig ({label}): {downloaded} von {total} Bytes. Beim nächsten Versuch wird fortgesetzt.")); }
     fs::rename(&partial, destination).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -154,7 +240,7 @@ fn install_local_ai_blocking(app: AppHandle) -> Result<LocalAiPaths, String> {
             }
         }
         if !model_path.exists() {
-            progress(&app, "Lade Qwen3 1.7B Q4_K_M herunter (ca. 1,28 GB) …");
+            progress(&app, "Lade Qwen3 4B Q4_K_M herunter (ca. 2,5 GB) …");
             download_file(&app, MODEL_URL, &model_path, "GGUF-Modell")?;
         }
         let server = find_file(&runtime, "llama-server.exe").ok_or("llama-server.exe wurde nach dem Entpacken nicht gefunden.")?;
@@ -167,8 +253,14 @@ fn install_local_ai_blocking(app: AppHandle) -> Result<LocalAiPaths, String> {
 fn start_llama_server(server_path: String, model_path: String) -> Result<String, String> {
     if !Path::new(&server_path).is_file() { return Err("llama-server.exe wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
     if !Path::new(&model_path).is_file() { return Err("GGUF-Modell wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
+    #[cfg(target_os = "windows")]
+    {
+        // Avoid leaving the previous model loaded on port 8080 when switching models.
+        let _ = Command::new("taskkill").args(["/F", "/IM", "llama-server.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }
     let mut command = Command::new(&server_path);
-    command.args(["-m", model_path.as_str(), "--host", "127.0.0.1", "--port", "8080", "-ngl", "8", "--ctx-size", "2048", "--jinja"])
+    command.args(["-m", model_path.as_str(), "--host", "127.0.0.1", "--port", "8080", "-ngl", "20", "--ctx-size", "4096", "--jinja", "--temp", "0.72", "--top-p", "0.9", "--repeat-penalty", "1.12"])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }

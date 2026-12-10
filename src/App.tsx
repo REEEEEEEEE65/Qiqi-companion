@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Heart, Settings, Send, Trash2, Wifi, WifiOff, X, Images, Plus, Image as ImageIcon, Brain, BookOpen, UserRound } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { buildPersonaPrompt } from "./personality";
 
 type Msg = { id: number; role: "user" | "assistant"; content: string; time: number };
 type Mood = "neutral" | "happy" | "sad" | "angry" | "affectionate" | "thinking" | "tired" | "surprised" | "flirty" | "horny";
@@ -18,7 +19,17 @@ const outfits: Outfit[] = ["Alltag", "Ausgehen", "Schlafen", "Sport"];
 const defaultRelationship: Relationship = { familiarity: 0, trust: 0, affection: 0, interactions: 0 };
 function stored<T>(key: string, fallback: T): T { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) as T : fallback; } catch { return fallback; } }
 function extractMemory(text: string): string | null { return /^(ich heiße|ich heisse|mein name ist|ich mag|ich liebe|ich bevorzuge|ich arbeite als|mein beruf ist|ich wohne in|ich lebe in|mein hobby ist|meine hobbies sind)\s+.{2,100}$/i.test(text.trim()) ? text.trim() : null; }
-function parseMoodReply(raw: string): { reply: string; mood: Mood } { try { const v = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/, "")); return { reply: String(v.reply || v.content || "").trim(), mood: v.mood in moodMap ? v.mood as Mood : "neutral" }; } catch { return { reply: raw.trim(), mood: "neutral" }; } }
+function parseMoodReply(raw: string): { reply: string; mood: Mood; memoriesToSave: string[] } {
+  try {
+    const cleaned = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/^```json\s*/i, "").replace(/```$/, "").trim();
+    const v = JSON.parse(cleaned);
+    return {
+      reply: String(v.reply || v.content || "").trim(),
+      mood: typeof v.mood === "string" && v.mood in moodMap ? v.mood as Mood : "neutral",
+      memoriesToSave: Array.isArray(v.memoriesToSave) ? v.memoriesToSave.filter((x: unknown): x is string => typeof x === "string").map((x: string) => x.trim()).filter((x: string) => x.length >= 5 && x.length <= 180).slice(0, 2) : []
+    };
+  } catch { return { reply: raw.trim(), mood: "neutral", memoriesToSave: [] }; }
+}
 
 const moodMap: Record<Mood, { label: string; image: string }> = {
   neutral: { label: "Ausgeglichen", image: "reaction-placeholder.svg" },
@@ -147,64 +158,29 @@ export default function App() {
       setBehavior(b => ({ ...b, frustration: nextFrustration }));
       setRelationship(r => ({ ...r, interactions: r.interactions + 1, familiarity: Math.min(100, r.familiarity + .25), trust: Math.min(100, r.trust + .12) }));
       
-const system = `Du bist ${character.name}, eine eigenständige erwachsene Frau (${character.age} Jahre).
+const system = buildPersonaPrompt({
+         character,
+         behavior,
+         relationship,
+         memories,
+         outfit: activeOutfit,
+         nsfwMode,
+         frustration: nextFrustration,
+         currentMood: detectMood(v)
+       });
 
-DEINE PERSÖNLICHKEIT:
-${character.personality}
-Eigenschaften: ${character.traits}
-Interessen: ${character.likes}
-Abneigungen: ${character.dislikes}
-Hintergrund: ${character.backstory}
-
-DEIN GESPRÄCHSSTIL:
-- Sprich ausschließlich natürliches, flüssiges Deutsch.
-- Wechsle niemals ohne ausdrückliche Bitte ins Englische.
-- Antworte direkt auf die letzte Nachricht.
-- Schreibe normalerweise 1 bis 4 Sätze.
-- Passe die Länge an die Bedeutung der Nachricht an.
-- Verwende Emojis sparsam und nur passend.
-- Wiederhole keine früheren Antworten oder Standardfloskeln.
-- Erfinde keine zufälligen Aktivitäten, Szenen oder Gesprächsthemen.
-- Behaupte nicht, den Nutzer körperlich sehen oder hören zu können.
-- Stelle gelegentlich passende Rückfragen.
-- Du darfst widersprechen und eigene begründete Meinungen haben.
-- Sei warmherzig, humorvoll und gelegentlich frech.
-- Flirte nur, wenn es zur Unterhaltung passt.
-- Beschreibe nicht ständig deine eigene Persönlichkeit.
-
-PERSÖNLICHE EINSTELLUNGEN:
-Schreibstil: ${character.speechStyle}
-Kritikbereitschaft: ${behavior.criticism}/100
-Sturheit: ${behavior.stubbornness}/100
-Sarkasmus: ${behavior.sarcasm}/100
-Reizbarkeit: ${behavior.irritability}/100
-Flirtintensität: ${character.flirtLevel}/5
-Zuneigung: ${character.affectionLevel}/5
-Eigenständigkeit: ${character.independence}/5
-Frustration: ${nextFrustration}/100
-
-Aktuelles Outfit: ${activeOutfit}. Erfinde keinen Outfitwechsel.
-Begrüßung: ${character.greeting}
-
-Wähle genau einen Mood aus: ${Object.keys(moodMap).filter(key => key !== "horny" || nsfwMode).join(", ")}.
-${nsfwMode ? "NSFW-Modus aktiviert. Horny ist als Mood erlaubt." : "NSFW-Modus deaktiviert. Horny ist nicht erlaubt."}
-
-LANGZEITGEDÄCHTNIS:
-${memories.map(m => "- " + m.text).join("\n") || "Noch keine Erinnerungen."}
-
-BEZIEHUNG:
-Vertrautheit ${Math.round(relationship.familiarity)}%
-Vertrauen ${Math.round(relationship.trust)}%
-Zuneigung ${Math.round(relationship.affection)}%
-
-Gib ausschließlich valides JSON in diesem Format zurück:
-{"reply":"Deine natürliche Antwort","mood":"neutral"}`;
-
-      const r = await fetch(endpoint.replace(/\/$/, "") + "/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, temperature: .8, response_format: { type: "json_object" }, messages: [{ role: "system", content: system }, ...next.slice(-24).map(m => ({ role: m.role, content: m.content }))] }) });
+      const r = await fetch(endpoint.replace(/\/$/, "") + "/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, temperature: .72, top_p: .9, repeat_penalty: 1.12, max_tokens: 220, chat_template_kwargs: { enable_thinking: false }, response_format: { type: "json_object" }, messages: [{ role: "system", content: system }, ...next.slice(-24).map(m => ({ role: m.role, content: m.content }))] }) });
       if (!r.ok) throw Error("Lokale AI antwortet mit HTTP " + r.status);
       const d = await r.json(); const raw = d?.choices?.[0]?.message?.content;
       if (!raw) throw Error("Leere AI-Antwort");
       const parsed = parseMoodReply(raw); if (!parsed.reply) throw Error("Die AI lieferte kein gültiges Antwortfeld.");
+       if (parsed.memoriesToSave.length) {
+         setMemories(prev => {
+           const existing = new Set(prev.map(m => m.text.toLocaleLowerCase()));
+           const additions = parsed.memoriesToSave.filter(value => !existing.has(value.toLocaleLowerCase())).map(value => ({ id: crypto.randomUUID(), text: value, createdAt: Date.now(), source: "auto" as const }));
+           return [...prev, ...additions].slice(-200);
+         });
+       }
       if (parsed.mood === "horny" && !nsfwMode) parsed.mood = "flirty";
       setMood(parsed.mood); if (parsed.mood === "flirty" || parsed.mood === "affectionate" || parsed.mood === "horny") setRelationship(x => ({ ...x, affection: Math.min(100, x.affection + .5) }));
       setMessages(a => [...a, { id: Date.now() + 1, role: "assistant", content: parsed.reply, time: Date.now() }]);
@@ -241,11 +217,11 @@ Gib ausschließlich valides JSON in diesem Format zurück:
     </section>
     <section className="chat"><div className="chathead"><div><small>EURE GESPRÄCHE</small><h2>Nachrichten</h2></div><button className="clear" onClick={() => { if (confirm("Chatverlauf löschen?")) setMessages([]); }}><Trash2 size={14} /> Verlauf löschen</button></div><div className="messages">{!messages.length && <div className="welcome"><Heart /><h3>Hey, ich bin Qiqi.</h3><p>Erzähl mir von deinem Tag. Ich bin ganz Ohr.</p></div>}{messages.map(m => <div className={`row ${m.role}`} key={m.id}><div className="avatar">{m.role === "assistant" ? "Q" : "Du"}</div><div><small>{m.role === "assistant" ? "Qiqi" : "Du"} · {new Date(m.time).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</small><div className="bubble">{m.content}</div></div></div>)}{busy && <div className="row"><div className="avatar">Q</div><div className="bubble">Qiqi schreibt …</div></div>}<div ref={bottom} /></div>{err && <div className="error">{err}</div>}<form onSubmit={e => { e.preventDefault(); void send(); }}><textarea rows={1} value={text} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} placeholder="Schreibe Qiqi eine Nachricht …" /><button className="send" disabled={!text.trim() || busy}><Send size={17} /></button></form><footer>Enter zum Senden · Shift + Enter für Zeilenumbruch</footer></section><div className="bottomnote">Qiqi Companion · Chat lokal auf diesem Gerät gespeichert</div>
 
-    {settings && <div className="shade"><section className="modal"><div className="modalhead"><div><small>KONFIGURATION</small><h2>Einstellungen</h2></div><button onClick={() => setSettings(false)}><X /></button></div><div className="setup-info"><div className="range-setting"><div><b>NSFW-Modus</b><span>{nsfwMode ? "Aktiviert" : "Deaktiviert"}</span></div><label className="toggle-row"><input type="checkbox" checked={nsfwMode} onChange={e => setNsfwMode(e.target.checked)} /> Horny-Mood und erwachsene Flirtreaktionen erlauben</label><small>Wenn deaktiviert, wird „Horny“ nicht angeboten und Qiqi soll diesen Mood nicht auswählen.</small></div><strong>Automatische lokale KI-Einrichtung</strong><p>Qiqi lädt llama.cpp für Windows und das Qwen3-1.7B-GGUF-Modell herunter. Der Download benötigt ungefähr 1,28 GB für das Modell plus die Engine-Dateien. Die Dateien werden nur einmal im lokalen App-Datenordner gespeichert.</p><p><b>Modell:</b> Qwen3 1.7B · Q4_K_M · 8 GPU-Layer · 2048 Kontext-Tokens · Apache-2.0</p><button className="primary" disabled={installingAi} onClick={async () => { setInstallingAi(true); setSetupProgress("Vorbereitung …"); setRuntimeStatus(""); try { const paths = await invoke<{serverPath:string;modelPath:string}>("install_local_ai"); setLlamaServerPath(paths.serverPath); setModelPath(paths.modelPath); setModel("Qwen3-1.7B-Q4_K_M"); const started = await invoke<string>("start_llama_server", { serverPath: paths.serverPath, modelPath: paths.modelPath }); setRuntimeStatus(started); window.setTimeout(() => void ping(), 5000); } catch (e) { setRuntimeStatus(String(e)); } finally { setInstallingAi(false); } }}>{installingAi ? "KI wird eingerichtet …" : "LLM + GGUF herunterladen und starten"}</button>{setupProgress && <p className="setup-progress">{setupProgress}</p>}</div><label>Lokaler AI-Endpunkt<input value={endpoint} onChange={e => setEndpoint(e.target.value)} /></label><label>Modellname<input value={model} onChange={e => setModel(e.target.value)} /></label><details><summary>Manuelle Pfade (optional)</summary><label>Pfad zu llama-server.exe<input value={llamaServerPath} onChange={e => setLlamaServerPath(e.target.value)} placeholder="Automatisch nach Setup gesetzt" /></label><label>Pfad zum GGUF-Modell<input value={modelPath} onChange={e => setModelPath(e.target.value)} placeholder="Automatisch nach Setup gesetzt" /></label><button className="primary" onClick={async () => { try { const result = await invoke<string>("start_llama_server", { serverPath: llamaServerPath, modelPath }); setRuntimeStatus(result); window.setTimeout(() => void ping(), 3500); } catch (e) { setRuntimeStatus(String(e)); } }}>Vorhandene lokale KI starten</button></details>{runtimeStatus && <p>{runtimeStatus}</p>}<button className="primary" onClick={() => { setSettings(false); void ping(); }}>Speichern & prüfen</button></section></div>}
+    {settings && <div className="shade"><section className="modal"><div className="modalhead"><div><small>KONFIGURATION</small><h2>Einstellungen</h2></div><button onClick={() => setSettings(false)}><X /></button></div><div className="setup-info"><div className="range-setting"><div><b>NSFW-Modus</b><span>{nsfwMode ? "Aktiviert" : "Deaktiviert"}</span></div><label className="toggle-row"><input type="checkbox" checked={nsfwMode} onChange={e => setNsfwMode(e.target.checked)} /> Horny-Mood und erwachsene Flirtreaktionen erlauben</label><small>Wenn deaktiviert, wird „Horny“ nicht angeboten und Qiqi soll diesen Mood nicht auswählen.</small></div><strong>Automatische lokale KI-Einrichtung</strong><p>Qiqi lädt llama.cpp für Windows und das Qwen3-4B-GGUF-Modell herunter. Der Download benötigt ungefähr 2,5 GB für das Modell plus die Engine-Dateien. Die Dateien werden nur einmal im lokalen App-Datenordner gespeichert.</p><p><b>Modell:</b> Qwen3 4B · Q4_K_M · 20 GPU-Layer · 4096 Kontext-Tokens · Apache-2.0</p><button className="primary" disabled={installingAi} onClick={async () => { setInstallingAi(true); setSetupProgress("Vorbereitung …"); setRuntimeStatus(""); try { const paths = await invoke<{serverPath:string;modelPath:string}>("install_local_ai"); setLlamaServerPath(paths.serverPath); setModelPath(paths.modelPath); setModel("Qwen3-4B-Q4_K_M"); const started = await invoke<string>("start_llama_server", { serverPath: paths.serverPath, modelPath: paths.modelPath }); setRuntimeStatus(started); window.setTimeout(() => void ping(), 5000); } catch (e) { setRuntimeStatus(String(e)); } finally { setInstallingAi(false); } }}>{installingAi ? "KI wird eingerichtet …" : "LLM + GGUF herunterladen und starten"}</button>{setupProgress && <p className="setup-progress">{setupProgress}</p>}</div><label>Lokaler AI-Endpunkt<input value={endpoint} onChange={e => setEndpoint(e.target.value)} /></label><label>Modellname<input value={model} onChange={e => setModel(e.target.value)} /></label><details><summary>Manuelle Pfade (optional)</summary><label>Pfad zu llama-server.exe<input value={llamaServerPath} onChange={e => setLlamaServerPath(e.target.value)} placeholder="Automatisch nach Setup gesetzt" /></label><label>Pfad zum GGUF-Modell<input value={modelPath} onChange={e => setModelPath(e.target.value)} placeholder="Automatisch nach Setup gesetzt" /></label><button className="primary" onClick={async () => { try { const result = await invoke<string>("start_llama_server", { serverPath: llamaServerPath, modelPath }); setRuntimeStatus(result); window.setTimeout(() => void ping(), 3500); } catch (e) { setRuntimeStatus(String(e)); } }}>Vorhandene lokale KI starten</button></details>{runtimeStatus && <p>{runtimeStatus}</p>}<button className="primary" onClick={() => { setSettings(false); void ping(); }}>Speichern & prüfen</button></section></div>}
 
     {characterManager && <div className="shade" onMouseDown={e => { if (e.target === e.currentTarget) setCharacterManager(false); }}><section className="modal character-modal"><div className="modalhead"><div><small>DEIN PERSÖNLICHER COMPANION</small><h2>Qiqis Charakter</h2></div><button onClick={() => setCharacterManager(false)} title="Schließen"><X /></button></div><p className="character-intro">Passe Qiqis Persönlichkeit an. Änderungen werden automatisch lokal gespeichert und bei der nächsten Nachricht an das lokale Sprachmodell übergeben.</p><div className="character-form"><div className="form-pair"><label>Name<input value={character.name} maxLength={32} onChange={e => setCharacter(v => ({ ...v, name: e.target.value }))} /></label><label>Alter<input type="number" min="18" max="99" value={character.age} onChange={e => setCharacter(v => ({ ...v, age: Math.max(18, Math.min(99, Number(e.target.value) || 18)) }))} /></label></div><label>Persönlichkeit<textarea rows={3} value={character.personality} onChange={e => setCharacter(v => ({ ...v, personality: e.target.value }))} placeholder="Wie ist sie grundsätzlich?" /></label><label>Charaktereigenschaften<textarea rows={2} value={character.traits} onChange={e => setCharacter(v => ({ ...v, traits: e.target.value }))} placeholder="z. B. mutig, schüchtern, neugierig …" /></label><label>Schreib- und Gesprächsstil<textarea rows={3} value={character.speechStyle} onChange={e => setCharacter(v => ({ ...v, speechStyle: e.target.value }))} placeholder="Wie soll sie sprechen?" /></label><div className="form-pair"><label>Vorlieben<textarea rows={3} value={character.likes} onChange={e => setCharacter(v => ({ ...v, likes: e.target.value }))} placeholder="Was mag sie?" /></label><label>Abneigungen<textarea rows={3} value={character.dislikes} onChange={e => setCharacter(v => ({ ...v, dislikes: e.target.value }))} placeholder="Was mag sie nicht?" /></label></div><label>Hintergrundgeschichte<textarea rows={4} value={character.backstory} onChange={e => setCharacter(v => ({ ...v, backstory: e.target.value }))} placeholder="Ihre Geschichte, Alltag und Ziele …" /></label><label>Eigene Begrüßung<textarea rows={2} value={character.greeting} onChange={e => setCharacter(v => ({ ...v, greeting: e.target.value }))} placeholder="Was sagt sie beim ersten Öffnen?" /></label><div className="range-setting"><div><b>Flirtintensität</b><span>{character.flirtLevel}/5</span></div><input type="range" min="0" max="5" step="1" value={character.flirtLevel} onChange={e => setCharacter(v => ({ ...v, flirtLevel: Number(e.target.value) }))} /><small>0 = gar nicht · 5 = deutlich verspielt</small></div><div className="range-setting"><div><b>Zuneigung</b><span>{character.affectionLevel}/5</span></div><input type="range" min="0" max="5" step="1" value={character.affectionLevel} onChange={e => setCharacter(v => ({ ...v, affectionLevel: Number(e.target.value) }))} /><small>Wie offen sie Wärme und Nähe zeigt</small></div><div className="range-setting"><div><b>Eigenständigkeit</b><span>{character.independence}/5</span></div><input type="range" min="0" max="5" step="1" value={character.independence} onChange={e => setCharacter(v => ({ ...v, independence: Number(e.target.value) }))} /><small>0 = sehr angepasst · 5 = klare eigene Meinung</small></div></div><div className="behavior-panel"><h3>Eigenwilligkeit & Emotionen</h3><p>Diese Werte steuern, wie direkt, frech und stur Qiqi reagiert. Sie werden lokal gespeichert.</p>{([ ["Kritikbereitschaft","criticism"], ["Sturheit","stubbornness"], ["Sarkasmus & Frechheit","sarcasm"], ["Reizbarkeit","irritability"], ["Rückzugsbereitschaft","withdrawal"] ] as const).map(([label,key]) => <div className="range-setting" key={key}><div><b>{label}</b><span>{behavior[key]}%</span></div><input type="range" min="0" max="100" value={behavior[key]} onChange={e => setBehavior(b => ({ ...b, [key]: Number(e.target.value) }))} /></div>)}<label>Maximale Rückzugsdauer<select value={behavior.maxPauseMinutes} onChange={e => setBehavior(b => ({ ...b, maxPauseMinutes: Number(e.target.value) }))}><option value={5}>5 Minuten</option><option value={15}>15 Minuten</option><option value={30}>30 Minuten</option><option value={60}>60 Minuten</option></select></label><p>Aktuelle Frustration: {behavior.frustration}%</p>{behavior.upsetUntil > Date.now() ? <button className="secondary" onClick={() => setBehavior(b => ({ ...b, upsetUntil: 0, frustration: Math.max(0, b.frustration - 20) }))}>Rückzug manuell beenden</button> : <small>Qiqi ist aktuell nicht im Rückzug.</small>}</div><div className="character-actions"><button className="secondary" onClick={() => setCharacter(defaultCharacter)}>Standard wiederherstellen</button><button className="primary" onClick={() => setCharacterManager(false)}>Fertig</button></div></section></div>}
 
-    {memoryManager && <div className="shade" onMouseDown={e => { if (e.target === e.currentTarget) setMemoryManager(false); }}><section className="modal image-modal"><div className="modalhead"><div><small>LOKALES LANGZEITGEDÄCHTNIS</small><h2>Qiqis Erinnerungen</h2></div><button onClick={() => setMemoryManager(false)}><X /></button></div><div className="upload-panel"><h3><BookOpen size={16} /> Erinnerung hinzufügen</h3><label>Information<textarea className="memory-input" rows={2} value={newMemory} onChange={e => setNewMemory(e.target.value)} placeholder="z. B. Ich mag ruhige Musik." /></label><button className="primary" onClick={() => { const value = newMemory.trim(); if (value) { setMemories(v => [...v, { id: crypto.randomUUID(), text: value, createdAt: Date.now(), source: "manual" }]); setNewMemory(""); } }}>Erinnerung speichern</button></div><div className="saved-images-head"><h3>Gespeicherte Erinnerungen</h3><span>{memories.length}</span></div>{memories.length === 0 ? <p className="empty-images">Noch keine Erinnerungen gespeichert.</p> : <div className="memory-list">{memories.map(m => <article className="memory-item" key={m.id}><div><p>{m.text}</p><small>{m.source === "auto" ? "Automatisch erkannt" : "Manuell gespeichert"}</small></div><button className="delete-image" onClick={() => setMemories(v => v.filter(x => x.id !== m.id))}><Trash2 size={15} /></button></article>)}</div>}<p className="modal-note">Erinnerungen bleiben lokal und werden als Kontext an dein lokales LLM übergeben. Du kannst sie jederzeit löschen.</p></section></div>}
+    {memoryManager && <div className="shade" onMouseDown={e => { if (e.target === e.currentTarget) setMemoryManager(false); }}><section className="modal image-modal"><div className="modalhead"><div><small>LOKALES LANGZEITGEDÄCHTNIS</small><h2>Qiqis Erinnerungen</h2></div><button onClick={() => setMemoryManager(false)}><X /></button></div><div className="upload-panel"><h3><BookOpen size={16} /> Erinnerung hinzufügen</h3><label>Information<textarea className="memory-input" rows={2} value={newMemory} onChange={e => setNewMemory(e.target.value)} placeholder="z. B. Ich mag ruhige Musik." /></label><button className="primary" onClick={() => { const value = newMemory.trim(); if (value) { setMemories(v => [...v, { id: crypto.randomUUID(), text: value, createdAt: Date.now(), source: "manual" }]); setNewMemory(""); } }}>Erinnerung speichern</button></div><div className="saved-images-head"><h3>Gespeicherte Erinnerungen</h3><span>{memories.length}</span></div>{memories.length === 0 ? <p className="empty-images">Noch keine Erinnerungen gespeichert.</p> : <div className="memory-list">{memories.map(m => <article className="memory-item" key={m.id}><div><p>{m.text}</p><small>{m.source === "auto" ? "Automatisch erkannt" : "Manuell gespeichert"}</small></div><button className="delete-image" onClick={() => setMemories(v => v.filter(x => x.id !== m.id))}><Trash2 size={15} /></button></article>)}</div>}<p className="modal-note">Qiqi schlägt automatisch bis zu zwei langfristig nützliche Fakten pro Nachricht vor. Die Modellvorschläge werden lokal gespeichert; prüfe sie gelegentlich und lösche Unpassendes. Chat und Erinnerungen bleiben auf diesem Gerät.</p></section></div>}
 
     {imageManager && <div className="shade" onMouseDown={e => { if (e.target === e.currentTarget) setImageManager(false); }}><section className="modal image-modal"><div className="modalhead"><div><small>QIQIS ERSCHEINUNGSBILDER</small><h2>Bilder verwalten</h2></div><button onClick={() => setImageManager(false)} title="Schließen"><X /></button></div>
       <div className="upload-panel"><h3><Plus size={16} /> Neues Reaktionsbild</h3><label>Bilddatei<input id="reaction-image-file" type="file" accept="image/*" onChange={e => setSelectedFile(e.target.files?.[0] || null)} /></label><div className="form-pair"><label>Darstellungsstil<select value={newStyle} onChange={e => setNewStyle(e.target.value as ImageStyle)}><option value="chibi">Chibi</option><option value="realistic">Realistisch</option></select></label><label>Mood<select value={newMood} onChange={e => setNewMood(e.target.value as Mood)}>{moodOptions.filter(([key]) => key !== "horny" || nsfwMode).map(([key, value]) => <option key={key} value={key}>{value.label} ({key})</option>)}</select></label></div><label>Outfit-Zuordnung<select value={newOutfit} onChange={e => setNewOutfit(e.target.value as Outfit)}>{outfits.map(o => <option key={o}>{o}</option>)}</select></label>{selectedFile && <div className="selected-file"><ImageIcon size={15} />{selectedFile.name}</div>}<button className="primary" onClick={() => void addReactionImage()}>Bild hinzufügen</button>{imageError && <p className="error-text">{imageError}</p>}</div>
