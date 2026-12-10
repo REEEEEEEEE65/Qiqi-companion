@@ -44,8 +44,8 @@ npm run tauri build
 - Eine feste CPU-/GPU-Prozentgrenze kann nicht garantiert werden.
 
 
-## Automatischer LLM-Lebenszyklus
+### Download- und Laufzeitdetails (aktualisiert)
 
-Nach der einmaligen Einrichtung startet Qiqi die lokal gespeicherte llama.cpp-Engine bei jedem App-Start automatisch und prüft den lokalen API-Endpunkt. Beim Beenden der App wird der von Qiqi gestartete llama-server-Prozess beendet. Modell und Laufzeitdateien bleiben gespeichert und werden nicht erneut heruntergeladen.
+Der Windows-Installer prüft bis zu zehn aktuelle offizielle `ggml-org/llama.cpp`-Releases. Er bevorzugt ein Windows-x64-CUDA-12.4-Paket nur dann, wenn auch das passende CUDA-Runtime-Archiv vorhanden ist; andernfalls verwendet er ein offizielles Windows-x64-CPU-Paket. Danach lädt er `ggml-org/Qwen3-1.7B-GGUF` in Q4_K_M herunter.
 
-Die lokale API bindet an `127.0.0.1` (Loopback) und ist damit nicht absichtlich im lokalen Netzwerk freigegeben. Für die Ersteinrichtung lädt die App llama.cpp aus den GitHub-Releases von `ggml-org/llama.cpp` und das GGUF-Modell aus dem Hugging-Face-Repository `Qwen/Qwen3-4B-GGUF`. Die heruntergeladenen Binärdateien werden derzeit nicht durch fest eingetragene SHA-256-Prüfsummen oder eine Authenticode-Signatur verifiziert. Deshalb kann dieses Projekt nicht als garantiert virenfrei zertifiziert werden. Verwende nur offizielle Quellen und prüfe Installer/Downloads mit Windows-Sicherheit.
+Startparameter: 8 GPU-Layer und 2048 Kontext-Tokens. Diese Werte begrenzen die GPU-Auslagerung bzw. den Kontext, nicht die GPU-Auslastung in Prozent.
