@@ -19,9 +19,6 @@ npm run tauri build
 ## Ressourcen
 Es gibt keine Hintergrund-Inferenz. Das Modell wird nur beim Senden einer Nachricht angesprochen. Eine garantierte CPU/GPU-Obergrenze von 20–30 % ist nicht möglich; das hängt von Modell, Quantisierung und Tokenrate ab.
 
-## Referenzbilder
-Die von dir hochgeladenen Referenzen liegen in `public/assets/qiqi/`. Sie bleiben als Dateien im Projekt. Die Anwendung nutzt aktuell ausgewählte Portrait-/Outfit-Bilder in der Galerie.
-
 ## Noch ausstehend
 - Einbettung/Sidecar-Start einer passenden llama.cpp-Version
 - Modell-Download und Hardwareprofil für RTX 2060 / 6 GB VRAM
@@ -31,7 +28,7 @@ Die von dir hochgeladenen Referenzen liegen in `public/assets/qiqi/`. Sie bleibe
 - Installer-Signierung und Windows-Test
 
 ## Mood Map / Reaktionsbilder
-Qiqi wird nicht über eine frei durchsuchbare Referenzbild-Galerie dargestellt. Das UI zeigt jeweils genau ein Reaktionsbild passend zur aktuellen Stimmung. Die Zuordnung liegt vorerst in `src/App.tsx` in `moodMap` (Mood -> Bilddatei). Die Stimmungserkennung ist ein einfacher MVP-Heuristik-Fallback; später sollte die lokale AI einen strukturierten Mood-Wert liefern. Die vorhandenen Uploads sind überwiegend neutrale Ansichten/Outfit- und Pose-Referenzen, keine vollständige Sammlung echter Emotions-Reaktionsbilder. Daher verwenden mehrere Mood-Zustände aktuell dieselben Portraitbilder als Platzhalter. Sobald du echte Reaktionsbilder bereitstellst, können wir die Zuordnung 1:1 austauschen.
+Qiqi wird nicht über eine frei durchsuchbare Referenzbild-Galerie dargestellt. Das UI zeigt jeweils genau ein Reaktionsbild passend zur aktuellen Stimmung. Die Zuordnung liegt in `src/App.tsx` in `moodMap` (Mood -> Bilddatei). Die Stimmungserkennung ist derzeit ein einfacher textbasierter MVP-Heuristik-Fallback; später soll die lokale AI einen strukturierten Mood-Wert liefern. Bis eigene Reaction-Bilder erstellt wurden, zeigen alle Mood-Zustände `reaction-placeholder.svg`.
 
 
 ## Reference images and reaction images
