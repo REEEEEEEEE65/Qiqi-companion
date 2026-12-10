@@ -8,9 +8,13 @@ Der Workflow `.github/workflows/windows-build.yml` startet bei jedem Push auf `m
 
 ## Lokales LLM
 
-Die App verwendet eine OpenAI-kompatible lokale llama.cpp-API auf `http://127.0.0.1:8080`. Im Einstellungsmenü können der Pfad zu `llama-server.exe` und zu einer GGUF-Modelldatei angegeben werden; der Button **Lokale KI starten** startet den Server über Tauri. Die Engine und das GGUF-Modell sind nicht Bestandteil des Installers. Beide müssen lokal vorhanden sein. Ein Modell kann mehrere GB groß sein; für eine RTX 2060 mit 6 GB VRAM ist ein kleines quantisiertes 3B–4B-Q4-Modell ein sinnvoller Ausgangspunkt, ohne garantierte Performance- oder VRAM-Zusage.
+Die App verwendet eine OpenAI-kompatible lokale llama.cpp-API auf `http://127.0.0.1:8080`. Über das Einstellungsmenü kann die App die llama.cpp-Laufzeit und das Qwen3-4B-Q4_K_M-GGUF-Modell herunterladen und den lokalen Server starten. Die Dateien werden im lokalen App-Datenordner gespeichert und sind nicht Bestandteil des Installers. Ein manueller Start ist weiterhin über die optionalen Pfadfelder möglich. Ein Modell kann mehrere GB groß sein; für eine RTX 2060 mit 6 GB VRAM ist ein kleines quantisiertes 3B–4B-Q4-Modell ein sinnvoller Ausgangspunkt, ohne garantierte Performance- oder VRAM-Zusage.
 
 Der Systemprompt fordert strukturierte JSON-Antworten mit `reply` und `mood`. Unterstützte Moods: `neutral`, `happy`, `sad`, `angry`, `affectionate`, `thinking`, `tired`, `surprised`, `flirty`.
+
+## Charaktermenü
+
+Über das Personen-Symbol lässt sich Qiqis Charakter bearbeiten: Name, Alter, Persönlichkeit, Eigenschaften, Gesprächsstil, Vorlieben, Abneigungen, Hintergrundgeschichte, Begrüßung sowie Regler für Flirt, Zuneigung und Eigenständigkeit. Das Profil wird lokal im WebView-Speicher gespeichert und in den Systemprompt des lokalen LLM übernommen.
 
 ## Gedächtnis und Beziehung
 
@@ -34,7 +38,7 @@ npm run tauri build
 ## Grenzen dieser Version
 
 - Der GitHub-Workflow erstellt einen Windows-Installer, aber signiert ihn nicht.
-- Das LLM läuft lokal; Engine und Modell werden nicht mitgeliefert oder automatisch heruntergeladen.
+- Das LLM läuft lokal; Engine und Modell werden nicht mitgeliefert, sondern beim Setup heruntergeladen.
 - Langzeitgedächtnis ist lokal und regelbasiert/benutzerverwaltet, noch kein semantisches Gedächtnis mit Embeddings.
 - Beziehungspunkte sind ein erster einfacher Fortschrittsmechanismus, keine psychologisch validierte Simulation.
 - Eine feste CPU-/GPU-Prozentgrenze kann nicht garantiert werden.
