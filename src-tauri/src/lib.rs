@@ -28,6 +28,7 @@ fn model_spec(model_id: &str) -> Result<ModelSpec, String> {
 }
 
 static LLAMA_PROCESS: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+static ACTIVE_MODEL_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +281,29 @@ fn install_local_ai_blocking(app: AppHandle, model_id: String) -> Result<LocalAi
 }
 
 #[tauri::command]
+fn delete_local_model(app: AppHandle, model_id: String) -> Result<String, String> {
+    let selected_model = model_spec(&model_id)?;
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?.join("local-ai").join("models");
+    let model_path = root.join(selected_model.file);
+    if !model_path.exists() { return Err(format!("{} ist nicht installiert.", selected_model.name)); }
+
+    // Falls genau dieses Modell durch Qiqi läuft, den eigenen Server zuerst sauber stoppen.
+    let process_slot = LLAMA_PROCESS.get_or_init(|| Mutex::new(None));
+    let mut process = process_slot.lock().map_err(|_| "Server-Prozessstatus ist nicht verfügbar.")?;
+    let active_slot = ACTIVE_MODEL_PATH.get_or_init(|| Mutex::new(None));
+    let mut active = active_slot.lock().map_err(|_| "Aktiver Modellstatus ist nicht verfügbar.")?;
+    if active.as_ref().map(|p| p == &model_path).unwrap_or(false) {
+        if let Some(mut child) = process.take() { let _ = child.kill(); let _ = child.wait(); }
+        *active = None;
+    }
+
+    fs::remove_file(&model_path).map_err(|e| format!("Modell konnte nicht gelöscht werden: {e}"))?;
+    let _ = fs::remove_file(model_path.with_extension("download.part"));
+    for index in 0..4 { let _ = fs::remove_file(model_path.with_extension(format!("part{index}"))); }
+    Ok(format!("{} wurde vom Gerät gelöscht. Die llama.cpp-Engine bleibt installiert.", selected_model.name))
+}
+
+#[tauri::command]
 fn start_llama_server(server_path: String, model_path: String) -> Result<String, String> {
     if !Path::new(&server_path).is_file() { return Err("llama-server.exe wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
     if !Path::new(&model_path).is_file() { return Err("GGUF-Modell wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
@@ -289,6 +313,7 @@ fn start_llama_server(server_path: String, model_path: String) -> Result<String,
         let _ = previous.kill();
         let _ = previous.wait();
     }
+    if let Some(active) = ACTIVE_MODEL_PATH.get() { if let Ok(mut path) = active.lock() { *path = None; } }
     if let Err(error) = TcpListener::bind(("127.0.0.1", 8080)) {
         return Err(format!("Port 8080 ist bereits belegt. Beende einen alten llama-server.exe-Prozess und versuche es erneut. Details: {error}"));
     }
@@ -299,6 +324,8 @@ fn start_llama_server(server_path: String, model_path: String) -> Result<String,
     { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
     let child = command.spawn().map_err(|e| format!("llama-server konnte nicht gestartet werden: {e}"))?;
     *process = Some(child);
+    if let Some(active) = ACTIVE_MODEL_PATH.get() { if let Ok(mut path) = active.lock() { *path = Some(PathBuf::from(&model_path)); } }
+    else { let _ = ACTIVE_MODEL_PATH.set(Mutex::new(Some(PathBuf::from(&model_path)))); }
     Ok("llama-server wurde gestartet. Die Verbindung wird in wenigen Sekunden geprüft.".into())
 }
 
@@ -306,7 +333,7 @@ fn start_llama_server(server_path: String, model_path: String) -> Result<String,
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![install_local_ai, start_llama_server])
+        .invoke_handler(tauri::generate_handler![install_local_ai, start_llama_server, delete_local_model])
         .build(tauri::generate_context!())
         .expect("Qiqi Companion failed to build");
 
@@ -320,6 +347,7 @@ pub fn run() {
                     }
                 }
             }
+            if let Some(active) = ACTIVE_MODEL_PATH.get() { if let Ok(mut path) = active.lock() { *path = None; } }
         }
     });
 }
