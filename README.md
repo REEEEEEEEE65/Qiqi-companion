@@ -42,3 +42,10 @@ npm run tauri build
 - Langzeitgedächtnis ist lokal und regelbasiert/benutzerverwaltet, noch kein semantisches Gedächtnis mit Embeddings.
 - Beziehungspunkte sind ein erster einfacher Fortschrittsmechanismus, keine psychologisch validierte Simulation.
 - Eine feste CPU-/GPU-Prozentgrenze kann nicht garantiert werden.
+
+
+## Automatischer LLM-Lebenszyklus
+
+Nach der einmaligen Einrichtung startet Qiqi die lokal gespeicherte llama.cpp-Engine bei jedem App-Start automatisch und prüft den lokalen API-Endpunkt. Beim Beenden der App wird der von Qiqi gestartete llama-server-Prozess beendet. Modell und Laufzeitdateien bleiben gespeichert und werden nicht erneut heruntergeladen.
+
+Die lokale API bindet an `127.0.0.1` (Loopback) und ist damit nicht absichtlich im lokalen Netzwerk freigegeben. Für die Ersteinrichtung lädt die App llama.cpp aus den GitHub-Releases von `ggml-org/llama.cpp` und das GGUF-Modell aus dem Hugging-Face-Repository `Qwen/Qwen3-4B-GGUF`. Die heruntergeladenen Binärdateien werden derzeit nicht durch fest eingetragene SHA-256-Prüfsummen oder eine Authenticode-Signatur verifiziert. Deshalb kann dieses Projekt nicht als garantiert virenfrei zertifiziert werden. Verwende nur offizielle Quellen und prüfe Installer/Downloads mit Windows-Sicherheit.
