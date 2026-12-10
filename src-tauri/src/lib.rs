@@ -1,4 +1,4 @@
-use std::{fs::{self, File}, io::{self, copy, Write}, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{fs::{self, File}, io::{self, copy, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::Mutex, thread, time::Duration};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -139,24 +139,98 @@ fn install_local_ai_blocking(app: AppHandle) -> Result<LocalAiPaths, String> {
     }
 }
 
-#[tauri::command]
-fn start_llama_server(server_path: String, model_path: String) -> Result<String, String> {
-    if !Path::new(&server_path).is_file() { return Err("llama-server.exe wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
-    if !Path::new(&model_path).is_file() { return Err("GGUF-Modell wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
-    let mut command = Command::new(&server_path);
-    command.args(["-m", model_path.as_str(), "--host", "127.0.0.1", "--port", "8080", "-ngl", "20", "--ctx-size", "4096", "--jinja"])
+#[derive(Default)]
+struct LocalAiState { child: Mutex<Option<Child>> }
+
+impl LocalAiState {
+    fn stop(&self) {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+fn wait_until_ready() -> Result<(), String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build().map_err(|e| e.to_string())?;
+    for _ in 0..90 {
+        if let Ok(response) = client.get("http://127.0.0.1:8080/v1/models").send() {
+            if response.status().is_success() { return Ok(()); }
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    Err("llama-server wurde gestartet, aber der lokale API-Endpunkt wurde innerhalb von 90 Sekunden nicht erreichbar. Prüfe RAM/GPU und die Einstellungen.".into())
+}
+
+fn start_server_managed(server_path: &str, model_path: &str, state: &LocalAiState) -> Result<String, String> {
+    if !Path::new(server_path).is_file() { return Err("llama-server.exe wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
+    if !Path::new(model_path).is_file() { return Err("GGUF-Modell wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
+
+    let mut guard = state.child.lock().map_err(|_| "Interner Prozessstatus ist nicht verfügbar.")?;
+    if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(None) => {
+                drop(guard);
+                wait_until_ready()?;
+                return Ok("Die lokale KI läuft bereits und ist erreichbar.".into());
+            }
+            _ => { *guard = None; }
+        }
+    }
+
+    let mut command = Command::new(server_path);
+    command.args(["-m", model_path, "--host", "127.0.0.1", "--port", "8080", "-ngl", "20", "--ctx-size", "4096", "--jinja"])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
-    command.spawn().map_err(|e| format!("llama-server konnte nicht gestartet werden: {e}"))?;
-    Ok("llama-server wurde gestartet. Die Verbindung wird in wenigen Sekunden geprüft.".into())
+    let mut child = command.spawn().map_err(|e| format!("llama-server konnte nicht gestartet werden: {e}"))?;
+    *guard = Some(child);
+    drop(guard);
+
+    match wait_until_ready() {
+        Ok(()) => Ok("Die lokale KI ist gestartet und erreichbar.".into()),
+        Err(error) => { state.stop(); Err(error) }
+    }
+}
+
+#[tauri::command]
+fn start_llama_server(server_path: String, model_path: String, state: tauri::State<'_, LocalAiState>) -> Result<String, String> {
+    start_server_managed(&server_path, &model_path, &state)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(LocalAiState::default())
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            // Nach der Ersteinrichtung wird die vorhandene lokale KI beim App-Start
+            // automatisch wieder gestartet. Es findet dabei kein erneuter Download statt.
+            let handle = app.handle().clone();
+            thread::spawn(move || {
+                let Ok(app_data) = handle.path().app_data_dir() else { return; };
+                let root = app_data.join("local-ai");
+                let Some(server) = find_file(&root.join("runtime"), "llama-server.exe") else { return; };
+                let model = root.join("models").join(MODEL_FILE);
+                if !model.is_file() { return; }
+                let state = handle.state::<LocalAiState>();
+                let _ = start_server_managed(&server.to_string_lossy(), &model.to_string_lossy(), &state);
+                let _ = handle.emit("ai-runtime-status", "Lokale KI automatisch gestartet.");
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![install_local_ai, start_llama_server])
-        .run(tauri::generate_context!())
-        .expect("Qiqi Companion failed");
+        .build(tauri::generate_context!())
+        .expect("Qiqi Companion failed to build")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Beendet ausschließlich den von dieser App gestarteten llama-server.
+                let state = _app.state::<LocalAiState>();
+                state.stop();
+            }
+        });
 }
