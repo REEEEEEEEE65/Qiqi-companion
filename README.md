@@ -49,3 +49,12 @@ npm run tauri build
 Der Windows-Installer prüft bis zu zehn aktuelle offizielle `ggml-org/llama.cpp`-Releases. Er bevorzugt ein Windows-x64-CUDA-12.4-Paket nur dann, wenn auch das passende CUDA-Runtime-Archiv vorhanden ist; andernfalls verwendet er ein offizielles Windows-x64-CPU-Paket. Danach lädt er `ggml-org/Qwen3-1.7B-GGUF` in Q4_K_M herunter.
 
 Startparameter: 8 GPU-Layer und 2048 Kontext-Tokens. Diese Werte begrenzen die GPU-Auslagerung bzw. den Kontext, nicht die GPU-Auslastung in Prozent.
+
+## Neues Charakterverhalten
+
+Das Charaktermenü enthält Regler für Kritikbereitschaft, Sturheit, Sarkasmus, Reizbarkeit und Rückzugsbereitschaft. Die Werte werden lokal unter `qiqi.behavior` gespeichert und in den Systemprompt übernommen. Bei wiederholter direkter Beschimpfung kann Qiqi abhängig von den Einstellungen einen zeitlich begrenzten Rückzug auslösen; dieser kann im Charaktermenü jederzeit manuell beendet werden. Die Erkennung ist bewusst regelbasiert und daher keine zuverlässige semantische Emotionserkennung.
+
+
+### NSFW-Mood (Horny)
+
+In den Einstellungen kann der NSFW-Modus lokal aktiviert werden. Erst dann wird der zusätzliche Mood `horny` im Reaktionsbild-Manager angeboten und dem lokalen Sprachmodell als erlaubte Stimmung mitgegeben. Beim Deaktivieren wird ein aktiver `horny`-Mood auf `neutral` zurückgesetzt. Der Mood steuert die Reaktionsbild-Zuordnung und die Tonalität; er schaltet keine separaten Modellgewichte oder Inhalte frei.
