@@ -1,14 +1,29 @@
-# Qiqi Companion – MVP 0.1.0
+# Qiqi Companion
 
-Eigenständiges Desktop-Projekt. Enthält Dark-Mode-Chat, separaten Charakterbereich, Mood-Map, die passende Qiqi-Reaktionsbilder auswählt und lokale Chat-Speicherung im WebView-localStorage.
+Eigenständige Windows-Desktop-App auf Basis von Tauri 2, React und TypeScript.
 
-## AI-Anbindung
-Die App erwartet einen OpenAI-kompatiblen lokalen Endpunkt, standardmäßig `http://127.0.0.1:8080`, z. B. llama.cpp server. In den Einstellungen können Endpoint und Modellname angepasst werden.
+## Automatischer Windows-Build auf GitHub
 
-**Wichtig:** llama.cpp-Binärdateien und ein GGUF-Modell sind nicht enthalten. Sie sind plattform-/hardwareabhängig und mehrere GB groß. Diese Version startet daher noch nicht eigenständig eine lokale AI-Engine. Der Chat und die Oberfläche funktionieren bereits, die AI-Antworten erst nach Anschluss eines kompatiblen lokalen Servers.
+Der Workflow `.github/workflows/windows-build.yml` startet bei jedem Push auf `main` oder `master` sowie manuell über **Actions → Build Windows EXE → Run workflow**. Er baut den NSIS-Installer (`.exe`) und veröffentlicht ihn als GitHub Actions Artifact **Qiqi-Companion-Windows-Installer**. Das Artifact kann im jeweiligen Workflow-Lauf heruntergeladen werden. Es wird nicht automatisch als öffentliche GitHub-Release veröffentlicht.
 
-## Entwicklung / Windows-Build
-Zum Bauen werden auf dem Entwicklungs-PC Node.js, Rust und die Tauri-Windows-Build-Abhängigkeiten benötigt. Der spätere Nutzer der fertigen Setup-Datei benötigt diese Werkzeuge nicht.
+## Lokales LLM
+
+Die App verwendet eine OpenAI-kompatible lokale llama.cpp-API auf `http://127.0.0.1:8080`. Im Einstellungsmenü können der Pfad zu `llama-server.exe` und zu einer GGUF-Modelldatei angegeben werden; der Button **Lokale KI starten** startet den Server über Tauri. Die Engine und das GGUF-Modell sind nicht Bestandteil des Installers. Beide müssen lokal vorhanden sein. Ein Modell kann mehrere GB groß sein; für eine RTX 2060 mit 6 GB VRAM ist ein kleines quantisiertes 3B–4B-Q4-Modell ein sinnvoller Ausgangspunkt, ohne garantierte Performance- oder VRAM-Zusage.
+
+Der Systemprompt fordert strukturierte JSON-Antworten mit `reply` und `mood`. Unterstützte Moods: `neutral`, `happy`, `sad`, `angry`, `affectionate`, `thinking`, `tired`, `surprised`, `flirty`.
+
+## Gedächtnis und Beziehung
+
+Chatverlauf, manuell gespeicherte Erinnerungen, einfache automatisch erkannte Nutzer-Fakten und Beziehungswerte werden lokal im WebView-Speicher gespeichert. Erinnerungen können über das Gehirn-Symbol eingesehen und gelöscht werden. Das automatische Erkennen ist absichtlich einfach und ersetzt noch keine semantische Memory-Extraktion oder SQLite-Datenbank. Die Daten sind an das lokale App-Profil/WebView gebunden.
+
+## Reaktionsbilder und Outfit-Konsistenz
+
+Bilder werden lokal in IndexedDB gespeichert und können Mood, Stil (`Chibi` oder `Realistisch`) und Outfit (`Alltag`, `Ausgehen`, `Schlafen`, `Sport`) zugeordnet werden. Im Charakterbereich wird nur ein Bild angezeigt, dessen Mood, Stil und Outfit zur aktuellen Auswahl passen. Fehlt ein passendes Bild, erscheint der neutrale Platzhalter. Für konsistente Darstellung müssen die hochgeladenen Reaktionsbilder derselben Outfit-Kategorie tatsächlich dasselbe Kleidungsset zeigen.
+
+## Lokal entwickeln
+
+Benötigt werden Node.js 20, Rust und die Tauri-Windows-Build-Abhängigkeiten.
+
 ```bash
 npm install
 npm run dev
@@ -16,20 +31,10 @@ npm run tauri dev
 npm run tauri build
 ```
 
-## Ressourcen
-Es gibt keine Hintergrund-Inferenz. Das Modell wird nur beim Senden einer Nachricht angesprochen. Eine garantierte CPU/GPU-Obergrenze von 20–30 % ist nicht möglich; das hängt von Modell, Quantisierung und Tokenrate ab.
+## Grenzen dieser Version
 
-## Noch ausstehend
-- Einbettung/Sidecar-Start einer passenden llama.cpp-Version
-- Modell-Download und Hardwareprofil für RTX 2060 / 6 GB VRAM
-- persistente SQLite-Datenbank statt MVP-localStorage
-- echte Mood- und Relationship-Engine
-- Langzeitgedächtnis mit expliziter Speicherung und Abruf
-- Installer-Signierung und Windows-Test
-
-## Mood Map / Reaktionsbilder
-Qiqi wird nicht über eine frei durchsuchbare Referenzbild-Galerie dargestellt. Das UI zeigt jeweils genau ein Reaktionsbild passend zur aktuellen Stimmung. Die Zuordnung liegt in `src/App.tsx` in `moodMap` (Mood -> Bilddatei). Die Stimmungserkennung ist derzeit ein einfacher textbasierter MVP-Heuristik-Fallback; später soll die lokale AI einen strukturierten Mood-Wert liefern. Bis eigene Reaction-Bilder erstellt wurden, zeigen alle Mood-Zustände `reaction-placeholder.svg`.
-
-
-## Reference images and reaction images
-The original character reference images are intentionally **not included** in this distributable ZIP. They are design references only and should not be displayed by the app. The runtime currently uses `public/assets/qiqi/reaction-placeholder.svg` for all mood states. Once dedicated Qiqi reaction images are created, place them in this folder and update the `moodMap` entries in `src/App.tsx` to point to the corresponding files.
+- Der GitHub-Workflow erstellt einen Windows-Installer, aber signiert ihn nicht.
+- Das LLM läuft lokal; Engine und Modell werden nicht mitgeliefert oder automatisch heruntergeladen.
+- Langzeitgedächtnis ist lokal und regelbasiert/benutzerverwaltet, noch kein semantisches Gedächtnis mit Embeddings.
+- Beziehungspunkte sind ein erster einfacher Fortschrittsmechanismus, keine psychologisch validierte Simulation.
+- Eine feste CPU-/GPU-Prozentgrenze kann nicht garantiert werden.

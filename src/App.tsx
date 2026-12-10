@@ -1,27 +1,182 @@
-import{useEffect,useRef,useState}from"react";import{Heart,Settings,Send,Trash2,Wifi,WifiOff,X}from"lucide-react";
-type Msg={id:number;role:"user"|"assistant";content:string;time:number};
-type Mood="neutral"|"happy"|"sad"|"angry"|"affectionate"|"thinking"|"tired"|"surprised";
-const moodMap:Record<Mood,{label:string;image:string}>={
-neutral:{label:"Ausgeglichen",image:"reaction-placeholder.svg"},
-happy:{label:"Fröhlich",image:"reaction-placeholder.svg"},
-sad:{label:"Traurig",image:"reaction-placeholder.svg"},
-angry:{label:"Verärgert",image:"reaction-placeholder.svg"},
-affectionate:{label:"Zuneigung",image:"reaction-placeholder.svg"},
-thinking:{label:"Nachdenklich",image:"reaction-placeholder.svg"},
-tired:{label:"Müde",image:"reaction-placeholder.svg"},
-surprised:{label:"Überrascht",image:"reaction-placeholder.svg"}
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Heart, Settings, Send, Trash2, Wifi, WifiOff, X, Images, Plus, Image as ImageIcon, Brain, BookOpen } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+type Msg = { id: number; role: "user" | "assistant"; content: string; time: number };
+type Mood = "neutral" | "happy" | "sad" | "angry" | "affectionate" | "thinking" | "tired" | "surprised" | "flirty";
+type ImageStyle = "chibi" | "realistic";
+type Outfit = "Alltag" | "Ausgehen" | "Schlafen" | "Sport";
+type Memory = { id: string; text: string; createdAt: number; source: "auto" | "manual" };
+type Relationship = { familiarity: number; trust: number; affection: number; interactions: number };
+type ReactionImage = { id: string; name: string; mood: Mood; style: ImageStyle; outfit: Outfit; dataUrl: string; createdAt: number };
+const outfits: Outfit[] = ["Alltag", "Ausgehen", "Schlafen", "Sport"];
+const defaultRelationship: Relationship = { familiarity: 0, trust: 0, affection: 0, interactions: 0 };
+function stored<T>(key: string, fallback: T): T { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) as T : fallback; } catch { return fallback; } }
+function extractMemory(text: string): string | null { return /^(ich heiße|ich heisse|mein name ist|ich mag|ich liebe|ich bevorzuge|ich arbeite als|mein beruf ist|ich wohne in|ich lebe in|mein hobby ist|meine hobbies sind)\s+.{2,100}$/i.test(text.trim()) ? text.trim() : null; }
+function parseMoodReply(raw: string): { reply: string; mood: Mood } { try { const v = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/, "")); return { reply: String(v.reply || v.content || "").trim(), mood: v.mood in moodMap ? v.mood as Mood : "neutral" }; } catch { return { reply: raw.trim(), mood: "neutral" }; } }
+
+const moodMap: Record<Mood, { label: string; image: string }> = {
+  neutral: { label: "Ausgeglichen", image: "reaction-placeholder.svg" },
+  happy: { label: "Fröhlich", image: "reaction-placeholder.svg" },
+  sad: { label: "Traurig", image: "reaction-placeholder.svg" },
+  angry: { label: "Verärgert", image: "reaction-placeholder.svg" },
+  affectionate: { label: "Zuneigung", image: "reaction-placeholder.svg" },
+  thinking: { label: "Nachdenklich", image: "reaction-placeholder.svg" },
+  tired: { label: "Müde", image: "reaction-placeholder.svg" },
+  surprised: { label: "Überrascht", image: "reaction-placeholder.svg" },
+  flirty: { label: "Flirty / neckisch", image: "reaction-placeholder.svg" },
 };
-function detectMood(text:string):Mood{const t=text.toLowerCase();if(/überrasch|wow|echt\\?|wirklich\\?|krass/.test(t))return"surprised";if(/liebe|vermiss|süß|schatz|küss|umarm|❤️|💕/.test(t))return"affectionate";if(/wütend|sauer|ärger|nervt|hasse/.test(t))return"angry";if(/traurig|schlecht|einsam|weine|enttäuscht/.test(t))return"sad";if(/müde|schlafen|erschöpft|kaputt/.test(t))return"tired";if(/denken|überleg|warum|wie funktioniert|was meinst/.test(t))return"thinking";if(/freu|glücklich|super|toll|geschafft|haha|lol/.test(t))return"happy";return"neutral"}
-const initial=()=>{try{return JSON.parse(localStorage.getItem("qiqi.messages")||"[]") as Msg[]}catch{return[]}};
-export default function App(){const[messages,setMessages]=useState<Msg[]>(initial);const[text,setText]=useState("");const[busy,setBusy]=useState(false);const[endpoint,setEndpoint]=useState(localStorage.getItem("qiqi.endpoint")||"http://127.0.0.1:8080");const[model,setModel]=useState(localStorage.getItem("qiqi.model")||"local-model");const[online,setOnline]=useState(false);const[settings,setSettings]=useState(false);const[mood,setMood]=useState<Mood>(()=>{const saved=localStorage.getItem("qiqi.mood");return saved&&saved in moodMap?saved as Mood:"neutral"});const[err,setErr]=useState("");const bottom=useRef<HTMLDivElement>(null);
-useEffect(()=>{localStorage.setItem("qiqi.messages",JSON.stringify(messages));bottom.current?.scrollIntoView({behavior:"smooth"});},[messages,busy]);
-useEffect(()=>{localStorage.setItem("qiqi.mood",mood)},[mood]);
-useEffect(()=>{localStorage.setItem("qiqi.endpoint",endpoint);localStorage.setItem("qiqi.model",model);},[endpoint,model]);
-async function ping(){try{const r=await fetch(endpoint.replace(/\/$/,"")+"/v1/models",{signal:AbortSignal.timeout(1500)});setOnline(r.ok)}catch{setOnline(false)}}
-useEffect(()=>{void ping();const t=setInterval(ping,15000);return()=>clearInterval(t)},[endpoint]);
-async function send(){const v=text.trim();if(!v||busy)return;const next=[...messages,{id:Date.now(),role:"user" as const,content:v,time:Date.now()}];setMood(detectMood(v));setMessages(next);setText("");setBusy(true);setErr("");try{const r=await fetch(endpoint.replace(/\/$/,"")+"/v1/chat/completions",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model,temperature:.8,messages:[{role:"system",content:"Du bist Qiqi, eine eigenständige erwachsene Originalfigur (25 Jahre). Du hast voluminöses lockiges lavendelrosa Haar, grün-graue Augen und goldene Creolen. Du bist warmherzig, aufmerksam, eigenständig und gelegentlich neckisch. Antworte natürlich auf Deutsch. Erfinde keine Erinnerungen."},...next.slice(-20).map(m=>({role:m.role,content:m.content}))]})});if(!r.ok)throw Error("Lokale AI antwortet mit HTTP "+r.status);const d=await r.json();const answer=d?.choices?.[0]?.message?.content;if(!answer)throw Error("Leere AI-Antwort");setMood(detectMood(answer));setMessages(a=>[...a,{id:Date.now()+1,role:"assistant",content:answer,time:Date.now()}])}catch(e){const message=e instanceof Error?e.message:"Verbindung fehlgeschlagen";setErr(message);setMessages(a=>[...a,{id:Date.now()+1,role:"assistant",content:"Ich bin noch nicht mit meiner lokalen AI verbunden. Bitte prüfe den AI-Endpunkt in den Einstellungen.",time:Date.now()}])}finally{setBusy(false)}}
-return <main className="shell"><header><div className="brand"><b>Q</b><div><strong>Qiqi Companion</strong><small>Dein persönlicher Begleiter</small></div></div><div className="actions"><span className={online?"online":"offline"}>{online?<Wifi size={14}/>:<WifiOff size={14}/>}{online?"AI verbunden":"AI offline"}</span><button onClick={()=>setSettings(true)} title="Einstellungen"><Settings/></button></div></header>
-<section className="character"><div className="heading"><div><small>DEIN COMPANION</small><h1>Qiqi</h1><p>Schön, dass du da bist.</p></div><span className="mood">● {moodMap[mood].label}</span></div><div className="stage"><div className="glow"/><img src={"/assets/qiqi/"+moodMap[mood].image} alt={"Qiqi · "+moodMap[mood].label} /><span className="caption">✦ Deine gemeinsame Zeit beginnt</span></div><div className="stats"><span>Stimmung <b>{moodMap[mood].label}</b></span><span>Vertrautheit <b>0%</b></span><span>Vertrauen <b>0%</b></span></div></section>
-<section className="chat"><div className="chathead"><div><small>EURE GESPRÄCHE</small><h2>Nachrichten</h2></div><button className="clear" onClick={()=>{if(confirm("Chatverlauf löschen?"))setMessages([])}}><Trash2 size={14}/> Verlauf löschen</button></div><div className="messages">{!messages.length&&<div className="welcome"><Heart/><h3>Hey, ich bin Qiqi.</h3><p>Erzähl mir von deinem Tag. Ich bin ganz Ohr.</p></div>}{messages.map(m=><div className={"row "+m.role} key={m.id}><div className="avatar">{m.role==="assistant"?"Q":"Du"}</div><div><small>{m.role==="assistant"?"Qiqi":"Du"} · {new Date(m.time).toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"})}</small><div className="bubble">{m.content}</div></div></div>)}{busy&&<div className="row"><div className="avatar">Q</div><div className="bubble">Qiqi schreibt …</div></div>}<div ref={bottom}/></div>{err&&<div className="error">{err}</div>}<form onSubmit={e=>{e.preventDefault();void send()}}><textarea rows={1} value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();void send()}}} placeholder="Schreibe Qiqi eine Nachricht …"/><button className="send" disabled={!text.trim()||busy}><Send size={17}/></button></form><footer>Enter zum Senden · Shift + Enter für Zeilenumbruch</footer></section><div className="bottomnote">Qiqi Companion · Chat lokal auf diesem Gerät gespeichert</div>
-{settings&&<div className="shade"><section className="modal"><div className="modalhead"><div><small>KONFIGURATION</small><h2>Einstellungen</h2></div><button onClick={()=>setSettings(false)}><X/></button></div><label>Lokaler AI-Endpunkt<input value={endpoint} onChange={e=>setEndpoint(e.target.value)}/></label><label>Modellname<input value={model} onChange={e=>setModel(e.target.value)}/></label><p>Erwartet eine OpenAI-kompatible lokale API, z. B. llama.cpp server unter 127.0.0.1:8080. Die AI-Engine ist in diesem MVP noch nicht mitgeliefert.</p><button className="primary" onClick={()=>{setSettings(false);void ping()}}>Speichern & prüfen</button></section></div>}
-</main>}
+const moodOptions = Object.entries(moodMap) as [Mood, { label: string; image: string }][];
+const DB_NAME = "qiqi-companion-assets";
+const STORE_NAME = "reaction-images";
+function openImageDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function readImages(): Promise<ReactionImage[]> {
+  const db = await openImageDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).getAll();
+    request.onsuccess = () => resolve((request.result as ReactionImage[]).sort((a, b) => a.createdAt - b.createdAt));
+    request.onerror = () => reject(request.error);
+  });
+}
+async function writeImage(image: ReactionImage): Promise<void> {
+  const db = await openImageDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).put(image);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+async function removeImage(id: string): Promise<void> {
+  const db = await openImageDb();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).delete(id);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+function detectMood(text: string): Mood {
+  const t = text.toLowerCase();
+  if (/überrasch|wow|echt\?|wirklich\?|krass/.test(t)) return "surprised";
+  if (/liebe|vermiss|süß|schatz|küss|umarm|❤️|💕/.test(t)) return "affectionate";
+  if (/wütend|sauer|ärger|nervt|hasse/.test(t)) return "angry";
+  if (/traurig|schlecht|einsam|weine|enttäuscht/.test(t)) return "sad";
+  if (/müde|schlafen|erschöpft|kaputt/.test(t)) return "tired";
+  if (/denken|überleg|warum|wie funktioniert|was meinst/.test(t)) return "thinking";
+  if (/freu|glücklich|super|toll|geschafft|haha|lol/.test(t)) return "happy";
+  return "neutral";
+}
+const initial = (): Msg[] => { try { return JSON.parse(localStorage.getItem("qiqi.messages") || "[]") as Msg[]; } catch { return []; } };
+
+export default function App() {
+  const [messages, setMessages] = useState<Msg[]>(initial);
+  const [memories, setMemories] = useState<Memory[]>(() => stored("qiqi.memories", []));
+  const [relationship, setRelationship] = useState<Relationship>(() => stored("qiqi.relationship", defaultRelationship));
+  const [memoryManager, setMemoryManager] = useState(false);
+  const [newMemory, setNewMemory] = useState("");
+  const [activeOutfit, setActiveOutfit] = useState<Outfit>(() => stored<Outfit>("qiqi.outfit", "Alltag"));
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [endpoint, setEndpoint] = useState(localStorage.getItem("qiqi.endpoint") || "http://127.0.0.1:8080");
+  const [model, setModel] = useState(localStorage.getItem("qiqi.model") || "local-model");
+  const [llamaServerPath, setLlamaServerPath] = useState(localStorage.getItem("qiqi.llamaServerPath") || "");
+  const [modelPath, setModelPath] = useState(localStorage.getItem("qiqi.modelPath") || "");
+  const [runtimeStatus, setRuntimeStatus] = useState("");
+  const [setupProgress, setSetupProgress] = useState("");
+  const [installingAi, setInstallingAi] = useState(false);
+  const [online, setOnline] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [imageManager, setImageManager] = useState(false);
+  const [mood, setMood] = useState<Mood>(() => { const saved = localStorage.getItem("qiqi.mood"); return saved && saved in moodMap ? saved as Mood : "neutral"; });
+  const [images, setImages] = useState<ReactionImage[]>([]);
+  const [imageStyle, setImageStyle] = useState<ImageStyle>("realistic");
+  const [newMood, setNewMood] = useState<Mood>("neutral");
+  const [newStyle, setNewStyle] = useState<ImageStyle>("realistic");
+  const [newOutfit, setNewOutfit] = useState<Outfit>("Alltag");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [imageError, setImageError] = useState("");
+  const [err, setErr] = useState("");
+  const bottom = useRef<HTMLDivElement>(null);
+  const currentImage = useMemo(() => images.find(image => image.mood === mood && image.style === imageStyle && (image.outfit || "Alltag") === activeOutfit), [images, mood, imageStyle, activeOutfit]);
+
+  useEffect(() => { void readImages().then(setImages).catch(() => setImageError("Der lokale Bildspeicher konnte nicht geladen werden.")); }, []);
+  useEffect(() => { let unlisten: (() => void) | undefined; void listen<string>("ai-setup-progress", event => setSetupProgress(event.payload)).then(fn => { unlisten = fn; }); return () => unlisten?.(); }, []);
+  useEffect(() => { localStorage.setItem("qiqi.messages", JSON.stringify(messages)); bottom.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, busy]);
+  useEffect(() => { localStorage.setItem("qiqi.mood", mood); }, [mood]);
+  useEffect(() => { localStorage.setItem("qiqi.memories", JSON.stringify(memories)); }, [memories]);
+  useEffect(() => { localStorage.setItem("qiqi.relationship", JSON.stringify(relationship)); }, [relationship]);
+  useEffect(() => { localStorage.setItem("qiqi.outfit", JSON.stringify(activeOutfit)); }, [activeOutfit]);
+  useEffect(() => { localStorage.setItem("qiqi.endpoint", endpoint); localStorage.setItem("qiqi.model", model); localStorage.setItem("qiqi.llamaServerPath", llamaServerPath); localStorage.setItem("qiqi.modelPath", modelPath); }, [endpoint, model, llamaServerPath, modelPath]);
+
+  async function ping() {
+    try { const r = await fetch(endpoint.replace(/\/$/, "") + "/v1/models", { signal: AbortSignal.timeout(1500) }); setOnline(r.ok); }
+    catch { setOnline(false); }
+  }
+  useEffect(() => { void ping(); const t = setInterval(ping, 15000); return () => clearInterval(t); }, [endpoint]);
+
+  async function send() {
+    const v = text.trim(); if (!v || busy) return;
+    const next = [...messages, { id: Date.now(), role: "user" as const, content: v, time: Date.now() }];
+    setMood(detectMood(v)); setMessages(next); setText(""); setBusy(true); setErr("");
+    try {
+      const remembered = extractMemory(v); if (remembered && !memories.some(m => m.text.toLowerCase() === remembered.toLowerCase())) setMemories(prev => [...prev, { id: crypto.randomUUID(), text: remembered, createdAt: Date.now(), source: "auto" }]);
+      setRelationship(r => ({ ...r, interactions: r.interactions + 1, familiarity: Math.min(100, r.familiarity + .25), trust: Math.min(100, r.trust + .12) }));
+      const system = `Du bist Qiqi, eine eigenständige erwachsene Originalfigur (25 Jahre), mit lavendelrosa lockigem Haar, grün-grauen Augen und goldenen Creolen. Warmherzig, aufmerksam, eigenständig, humorvoll und gelegentlich neckisch oder flirtend. Antworte auf Deutsch. Aktuelles Outfit: ${activeOutfit}; erfinde keinen Outfitwechsel. Wähle genau einen Mood aus: ${Object.keys(moodMap).join(", ")}. Gib ausschließlich valides JSON zurück: {"reply":"...","mood":"..."}. Flirty bedeutet spielerisch flirtend. Langzeitgedächtnis:\n${memories.map(m => "- " + m.text).join("\n") || "Noch keine gespeicherten Erinnerungen."}\nBeziehungsstand: Vertrautheit ${Math.round(relationship.familiarity)}%, Vertrauen ${Math.round(relationship.trust)}%, Zuneigung ${Math.round(relationship.affection)}%.`;
+      const r = await fetch(endpoint.replace(/\/$/, "") + "/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model, temperature: .8, response_format: { type: "json_object" }, messages: [{ role: "system", content: system }, ...next.slice(-24).map(m => ({ role: m.role, content: m.content }))] }) });
+      if (!r.ok) throw Error("Lokale AI antwortet mit HTTP " + r.status);
+      const d = await r.json(); const raw = d?.choices?.[0]?.message?.content;
+      if (!raw) throw Error("Leere AI-Antwort");
+      const parsed = parseMoodReply(raw); if (!parsed.reply) throw Error("Die AI lieferte kein gültiges Antwortfeld.");
+      setMood(parsed.mood); if (parsed.mood === "flirty" || parsed.mood === "affectionate") setRelationship(x => ({ ...x, affection: Math.min(100, x.affection + .5) }));
+      setMessages(a => [...a, { id: Date.now() + 1, role: "assistant", content: parsed.reply, time: Date.now() }]);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Verbindung fehlgeschlagen"; setErr(message);
+      setMessages(a => [...a, { id: Date.now() + 1, role: "assistant", content: "Ich bin noch nicht mit meiner lokalen AI verbunden. Bitte prüfe den AI-Endpunkt in den Einstellungen.", time: Date.now() }]);
+    } finally { setBusy(false); }
+  }
+
+  async function addReactionImage() {
+    if (!selectedFile) { setImageError("Bitte wähle zuerst eine Bilddatei aus."); return; }
+    if (!selectedFile.type.startsWith("image/")) { setImageError("Bitte wähle eine gültige Bilddatei aus."); return; }
+    setImageError("");
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader(); reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Datei konnte nicht gelesen werden.")); reader.onerror = () => reject(reader.error); reader.readAsDataURL(selectedFile);
+      });
+      const image: ReactionImage = { id: crypto.randomUUID(), name: selectedFile.name, mood: newMood, style: newStyle, outfit: newOutfit, dataUrl, createdAt: Date.now() };
+      await writeImage(image); setImages(current => [...current, image]); setSelectedFile(null);
+      const input = document.getElementById("reaction-image-file") as HTMLInputElement | null; if (input) input.value = "";
+    } catch { setImageError("Das Bild konnte nicht gespeichert werden. Versuche eine kleinere Bilddatei."); }
+  }
+  async function deleteReactionImage(id: string) {
+    try { await removeImage(id); setImages(current => current.filter(image => image.id !== id)); }
+    catch { setImageError("Das Bild konnte nicht gelöscht werden."); }
+  }
+
+  return <main className="shell">
+    <header><div className="brand"><b>Q</b><div><strong>Qiqi Companion</strong><small>Dein persönlicher Begleiter</small></div></div><div className="actions"><span className={online ? "online" : "offline"}>{online ? <Wifi size={14} /> : <WifiOff size={14} />}{online ? "AI verbunden" : "AI offline"}</span><button onClick={() => setMemoryManager(true)} title="Gedächtnis verwalten"><Brain /></button><button onClick={() => setImageManager(true)} title="Bilder verwalten"><Images /></button><button onClick={() => setSettings(true)} title="Einstellungen"><Settings /></button></div></header>
+    <section className="character"><div className="heading"><div><small>DEIN COMPANION</small><h1>Qiqi</h1><p>Schön, dass du da bist.</p></div><span className="mood">● {moodMap[mood].label}</span></div>
+      <div className="stage"><div className="glow" />{currentImage ? <img src={currentImage.dataUrl} alt={`Qiqi · ${moodMap[mood].label} · ${imageStyle}`} /> : <img src={`/assets/qiqi/${moodMap[mood].image}`} alt={`Qiqi · ${moodMap[mood].label}`} />}<div className="stage-controls"><button className={imageStyle === "chibi" ? "active" : ""} onClick={() => setImageStyle("chibi")}>Chibi</button><button className={imageStyle === "realistic" ? "active" : ""} onClick={() => setImageStyle("realistic")}>Realistisch</button></div><span className="caption">✦ {activeOutfit} · {moodMap[mood].label}</span></div>
+      <div className="stats"><span>Stimmung <b>{moodMap[mood].label}</b></span><span>Vertrautheit <b>{Math.round(relationship.familiarity)}%</b></span><span>Vertrauen <b>{Math.round(relationship.trust)}%</b></span><span>Zuneigung <b>{Math.round(relationship.affection)}%</b></span></div>
+      <div className="outfit-row"><label>Aktuelles Outfit<select value={activeOutfit} onChange={e => setActiveOutfit(e.target.value as Outfit)}>{outfits.map(o => <option key={o}>{o}</option>)}</select></label><small>Es werden nur Reaktionsbilder mit diesem Outfit angezeigt.</small></div>
+    </section>
+    <section className="chat"><div className="chathead"><div><small>EURE GESPRÄCHE</small><h2>Nachrichten</h2></div><button className="clear" onClick={() => { if (confirm("Chatverlauf löschen?")) setMessages([]); }}><Trash2 size={14} /> Verlauf löschen</button></div><div className="messages">{!messages.length && <div className="welcome"><Heart /><h3>Hey, ich bin Qiqi.</h3><p>Erzähl mir von deinem Tag. Ich bin ganz Ohr.</p></div>}{messages.map(m => <div className={`row ${m.role}`} key={m.id}><div className="avatar">{m.role === "assistant" ? "Q" : "Du"}</div><div><small>{m.role === "assistant" ? "Qiqi" : "Du"} · {new Date(m.time).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}</small><div className="bubble">{m.content}</div></div></div>)}{busy && <div className="row"><div className="avatar">Q</div><div className="bubble">Qiqi schreibt …</div></div>}<div ref={bottom} /></div>{err && <div className="error">{err}</div>}<form onSubmit={e => { e.preventDefault(); void send(); }}><textarea rows={1} value={text} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} placeholder="Schreibe Qiqi eine Nachricht …" /><button className="send" disabled={!text.trim() || busy}><Send size={17} /></button></form><footer>Enter zum Senden · Shift + Enter für Zeilenumbruch</footer></section><div className="bottomnote">Qiqi Companion · Chat lokal auf diesem Gerät gespeichert</div>
+
+    {settings && <div className="shade"><section className="modal"><div className="modalhead"><div><small>KONFIGURATION</small><h2>Einstellungen</h2></div><button onClick={() => setSettings(false)}><X /></button></div><div className="setup-info"><strong>Automatische lokale KI-Einrichtung</strong><p>Qiqi lädt llama.cpp für Windows und das Qwen3-4B-GGUF-Modell herunter. Der Download benötigt ungefähr 2,5 GB für das Modell plus die Engine-Dateien. Die Dateien werden nur einmal im lokalen App-Datenordner gespeichert.</p><p><b>Modell:</b> Qwen3 4B · Q4_K_M · Apache-2.0</p><button className="primary" disabled={installingAi} onClick={async () => { setInstallingAi(true); setSetupProgress("Vorbereitung …"); setRuntimeStatus(""); try { const paths = await invoke<{serverPath:string;modelPath:string}>("install_local_ai"); setLlamaServerPath(paths.serverPath); setModelPath(paths.modelPath); setModel("Qwen3-4B-Q4_K_M"); const started = await invoke<string>("start_llama_server", { serverPath: paths.serverPath, modelPath: paths.modelPath }); setRuntimeStatus(started); window.setTimeout(() => void ping(), 5000); } catch (e) { setRuntimeStatus(String(e)); } finally { setInstallingAi(false); } }}>{installingAi ? "KI wird eingerichtet …" : "LLM + GGUF herunterladen und starten"}</button>{setupProgress && <p className="setup-progress">{setupProgress}</p>}</div><label>Lokaler AI-Endpunkt<input value={endpoint} onChange={e => setEndpoint(e.target.value)} /></label><label>Modellname<input value={model} onChange={e => setModel(e.target.value)} /></label><details><summary>Manuelle Pfade (optional)</summary><label>Pfad zu llama-server.exe<input value={llamaServerPath} onChange={e => setLlamaServerPath(e.target.value)} placeholder="Automatisch nach Setup gesetzt" /></label><label>Pfad zum GGUF-Modell<input value={modelPath} onChange={e => setModelPath(e.target.value)} placeholder="Automatisch nach Setup gesetzt" /></label><button className="primary" onClick={async () => { try { const result = await invoke<string>("start_llama_server", { serverPath: llamaServerPath, modelPath }); setRuntimeStatus(result); window.setTimeout(() => void ping(), 3500); } catch (e) { setRuntimeStatus(String(e)); } }}>Vorhandene lokale KI starten</button></details>{runtimeStatus && <p>{runtimeStatus}</p>}<button className="primary" onClick={() => { setSettings(false); void ping(); }}>Speichern & prüfen</button></section></div>}
+
+    {memoryManager && <div className="shade" onMouseDown={e => { if (e.target === e.currentTarget) setMemoryManager(false); }}><section className="modal image-modal"><div className="modalhead"><div><small>LOKALES LANGZEITGEDÄCHTNIS</small><h2>Qiqis Erinnerungen</h2></div><button onClick={() => setMemoryManager(false)}><X /></button></div><div className="upload-panel"><h3><BookOpen size={16} /> Erinnerung hinzufügen</h3><label>Information<textarea className="memory-input" rows={2} value={newMemory} onChange={e => setNewMemory(e.target.value)} placeholder="z. B. Ich mag ruhige Musik." /></label><button className="primary" onClick={() => { const value = newMemory.trim(); if (value) { setMemories(v => [...v, { id: crypto.randomUUID(), text: value, createdAt: Date.now(), source: "manual" }]); setNewMemory(""); } }}>Erinnerung speichern</button></div><div className="saved-images-head"><h3>Gespeicherte Erinnerungen</h3><span>{memories.length}</span></div>{memories.length === 0 ? <p className="empty-images">Noch keine Erinnerungen gespeichert.</p> : <div className="memory-list">{memories.map(m => <article className="memory-item" key={m.id}><div><p>{m.text}</p><small>{m.source === "auto" ? "Automatisch erkannt" : "Manuell gespeichert"}</small></div><button className="delete-image" onClick={() => setMemories(v => v.filter(x => x.id !== m.id))}><Trash2 size={15} /></button></article>)}</div>}<p className="modal-note">Erinnerungen bleiben lokal und werden als Kontext an dein lokales LLM übergeben. Du kannst sie jederzeit löschen.</p></section></div>}
+
+    {imageManager && <div className="shade" onMouseDown={e => { if (e.target === e.currentTarget) setImageManager(false); }}><section className="modal image-modal"><div className="modalhead"><div><small>QIQIS ERSCHEINUNGSBILDER</small><h2>Bilder verwalten</h2></div><button onClick={() => setImageManager(false)} title="Schließen"><X /></button></div>
+      <div className="upload-panel"><h3><Plus size={16} /> Neues Reaktionsbild</h3><label>Bilddatei<input id="reaction-image-file" type="file" accept="image/*" onChange={e => setSelectedFile(e.target.files?.[0] || null)} /></label><div className="form-pair"><label>Darstellungsstil<select value={newStyle} onChange={e => setNewStyle(e.target.value as ImageStyle)}><option value="chibi">Chibi</option><option value="realistic">Realistisch</option></select></label><label>Mood<select value={newMood} onChange={e => setNewMood(e.target.value as Mood)}>{moodOptions.map(([key, value]) => <option key={key} value={key}>{value.label} ({key})</option>)}</select></label></div><label>Outfit-Zuordnung<select value={newOutfit} onChange={e => setNewOutfit(e.target.value as Outfit)}>{outfits.map(o => <option key={o}>{o}</option>)}</select></label>{selectedFile && <div className="selected-file"><ImageIcon size={15} />{selectedFile.name}</div>}<button className="primary" onClick={() => void addReactionImage()}>Bild hinzufügen</button>{imageError && <p className="error-text">{imageError}</p>}</div>
+      <div className="saved-images-head"><h3>Gespeicherte Bilder</h3><span>{images.length} Bilder</span></div>{images.length === 0 ? <p className="empty-images">Noch keine eigenen Reaktionsbilder hinzugefügt.</p> : <div className="reaction-list">{images.map(image => <article className="reaction-item" key={image.id}><img src={image.dataUrl} alt={image.name} /><div className="reaction-meta"><strong>{image.name}</strong><span>{moodMap[image.mood].label} · {image.style === "chibi" ? "Chibi" : "Realistisch"} · Outfit: {image.outfit || "Alltag"}</span></div><button className="delete-image" onClick={() => void deleteReactionImage(image.id)} title="Bild löschen"><Trash2 size={15} /></button></article>)}</div>}
+      <p className="modal-note">Bilder werden lokal gespeichert. Ein Bild wird nur angezeigt, wenn Mood, Stil und Outfit übereinstimmen. So werden keine unterschiedlichen Outfits vermischt.</p>
+    </section></div>}
+  </main>;
+}
