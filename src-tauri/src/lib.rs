@@ -1,13 +1,37 @@
-use std::{fs::{self, File, OpenOptions}, io::{self, copy, Read, Write}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{Arc, atomic::{AtomicU64, Ordering}}, thread};
+use std::{fs::{self, File, OpenOptions}, io::{copy, Read, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, net::TcpListener, sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}}, thread};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
-const MODEL_URL: &str = "https://huggingface.co/ggml-org/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf";
-const MODEL_FILE: &str = "Qwen3-4B-Q4_K_M.gguf";
+#[derive(Clone, Copy)]
+struct ModelSpec { id: &'static str, name: &'static str, url: &'static str, file: &'static str, description: &'static str }
+
+const MODELS: &[ModelSpec] = &[
+    ModelSpec {
+        id: "qwen3-4b",
+        name: "Qwen3-4B Q4_K_M",
+        url: "https://huggingface.co/ggml-org/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+        file: "Qwen3-4B-Q4_K_M.gguf",
+        description: "Qwen3 4B · Q4_K_M · Standardmodell",
+    },
+    ModelSpec {
+        id: "qwen3-4b-uncensored",
+        name: "Qwen3-4B-Instruct-Uncensored IQ4_NL",
+        url: "https://huggingface.co/PJRM/Qwen3-4B-Instruct-Uncensored-IQ4_NL-GGUF/resolve/main/qwen3-4b-instruct-uncensored-iq4_nl-imat.gguf",
+        file: "Qwen3-4B-Instruct-Uncensored-IQ4_NL.gguf",
+        description: "Qwen3 4B · IQ4_NL · Uncensored-Ableitung von backpropSukuna",
+    },
+];
+
+fn model_spec(model_id: &str) -> Result<ModelSpec, String> {
+    MODELS.iter().copied().find(|model| model.id == model_id)
+        .ok_or_else(|| format!("Unbekannte Modell-Auswahl: {model_id}"))
+}
+
+static LLAMA_PROCESS: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LocalAiPaths { server_path: String, model_path: String }
+struct LocalAiPaths { server_path: String, model_path: String, model_id: String, model_name: String }
 
 fn progress(app: &AppHandle, message: impl Into<String>) {
     let _ = app.emit("ai-setup-progress", message.into());
@@ -157,11 +181,12 @@ fn find_file(root: &Path, name: &str) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-async fn install_local_ai(app: AppHandle) -> Result<LocalAiPaths, String> {
-    tauri::async_runtime::spawn_blocking(move || install_local_ai_blocking(app)).await.map_err(|e| format!("Setup-Task fehlgeschlagen: {e}"))?
+async fn install_local_ai(app: AppHandle, model_id: String) -> Result<LocalAiPaths, String> {
+    tauri::async_runtime::spawn_blocking(move || install_local_ai_blocking(app, model_id)).await.map_err(|e| format!("Setup-Task fehlgeschlagen: {e}"))?
 }
 
-fn install_local_ai_blocking(app: AppHandle) -> Result<LocalAiPaths, String> {
+fn install_local_ai_blocking(app: AppHandle, model_id: String) -> Result<LocalAiPaths, String> {
+    let selected_model = model_spec(&model_id)?;
     #[cfg(not(target_os = "windows"))]
     return Err("Der automatische Installer ist derzeit für Windows x64 eingerichtet.".into());
     #[cfg(target_os = "windows")]
@@ -171,7 +196,7 @@ fn install_local_ai_blocking(app: AppHandle) -> Result<LocalAiPaths, String> {
         let models = root.join("models");
         fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
         fs::create_dir_all(&models).map_err(|e| e.to_string())?;
-        let model_path = models.join(MODEL_FILE);
+        let model_path = models.join(selected_model.file);
         let server_existing = find_file(&runtime, "llama-server.exe");
         if server_existing.is_none() {
             progress(&app, "Suche offizielle llama.cpp Windows-x64-Pakete …");
@@ -240,12 +265,17 @@ fn install_local_ai_blocking(app: AppHandle) -> Result<LocalAiPaths, String> {
             }
         }
         if !model_path.exists() {
-            progress(&app, "Lade Qwen3 4B Q4_K_M herunter (ca. 2,5 GB) …");
-            download_file(&app, MODEL_URL, &model_path, "GGUF-Modell")?;
+            progress(&app, format!("Lade {} herunter …", selected_model.description));
+            download_file(&app, selected_model.url, &model_path, selected_model.name)?;
         }
         let server = find_file(&runtime, "llama-server.exe").ok_or("llama-server.exe wurde nach dem Entpacken nicht gefunden.")?;
-        progress(&app, "Lokale KI ist eingerichtet.");
-        Ok(LocalAiPaths { server_path: server.to_string_lossy().to_string(), model_path: model_path.to_string_lossy().to_string() })
+        progress(&app, format!("{} ist bereit.", selected_model.name));
+        Ok(LocalAiPaths {
+            server_path: server.to_string_lossy().to_string(),
+            model_path: model_path.to_string_lossy().to_string(),
+            model_id: selected_model.id.to_string(),
+            model_name: selected_model.name.to_string(),
+        })
     }
 }
 
@@ -253,26 +283,43 @@ fn install_local_ai_blocking(app: AppHandle) -> Result<LocalAiPaths, String> {
 fn start_llama_server(server_path: String, model_path: String) -> Result<String, String> {
     if !Path::new(&server_path).is_file() { return Err("llama-server.exe wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
     if !Path::new(&model_path).is_file() { return Err("GGUF-Modell wurde nicht gefunden. Bitte zuerst die lokale KI einrichten.".into()); }
-    #[cfg(target_os = "windows")]
-    {
-        // Avoid leaving the previous model loaded on port 8080 when switching models.
-        let _ = Command::new("taskkill").args(["/F", "/IM", "llama-server.exe"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        std::thread::sleep(std::time::Duration::from_millis(700));
+    let process_slot = LLAMA_PROCESS.get_or_init(|| Mutex::new(None));
+    let mut process = process_slot.lock().map_err(|_| "Interner Server-Prozessstatus ist nicht verfügbar.")?;
+    if let Some(mut previous) = process.take() {
+        let _ = previous.kill();
+        let _ = previous.wait();
+    }
+    if let Err(error) = TcpListener::bind(("127.0.0.1", 8080)) {
+        return Err(format!("Port 8080 ist bereits belegt. Beende einen alten llama-server.exe-Prozess und versuche es erneut. Details: {error}"));
     }
     let mut command = Command::new(&server_path);
     command.args(["-m", model_path.as_str(), "--host", "127.0.0.1", "--port", "8080", "-ngl", "20", "--ctx-size", "4096", "--jinja", "--temp", "0.72", "--top-p", "0.9", "--repeat-penalty", "1.12"])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(target_os = "windows")]
     { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
-    command.spawn().map_err(|e| format!("llama-server konnte nicht gestartet werden: {e}"))?;
+    let child = command.spawn().map_err(|e| format!("llama-server konnte nicht gestartet werden: {e}"))?;
+    *process = Some(child);
     Ok("llama-server wurde gestartet. Die Verbindung wird in wenigen Sekunden geprüft.".into())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![install_local_ai, start_llama_server])
-        .run(tauri::generate_context!())
-        .expect("Qiqi Companion failed");
+        .build(tauri::generate_context!())
+        .expect("Qiqi Companion failed to build");
+
+    app.run(|_app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(slot) = LLAMA_PROCESS.get() {
+                if let Ok(mut process) = slot.lock() {
+                    if let Some(mut child) = process.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                }
+            }
+        }
+    });
 }
