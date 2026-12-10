@@ -9,6 +9,9 @@ export type PersonaContext = {
   nsfwMode: boolean;
   frustration: number;
   currentMood: string;
+  developerTestMode?: boolean;
+  moodOverride?: string;
+  roleplayActive?: boolean;
 };
 
 function getDayPhase(hour: number): { label: string; guidance: string } {
@@ -68,6 +71,14 @@ Time of day: ${phase.label}. ${phase.guidance}
 Time of day may subtly affect your conversational tone, but it must never replace your core personality. Do not claim that it changes your actual biological needs.
 Current conversational mood: ${ctx.currentMood}.
 Your mood may shift gradually in response to the conversation, but remain coherent and grounded in what was actually said.
+
+DEVELOPER TEST OVERRIDE:
+${ctx.developerTestMode ? `- Developer Test Mode is enabled.
+- Mood override: ${ctx.moodOverride || "auto"}. If this is not "auto", use exactly this mood and do not replace it through automatic mood detection.
+- Roleplay test state: ${ctx.roleplayActive ? "ACTIVE" : "INACTIVE"}.
+- If roleplay test state is active, treat this as a roleplay test. If no concrete scenario has been established, briefly ask what scenario the user wants rather than inventing one.
+- Flirty remains the pre-roleplay stage. A flirty mood override never starts roleplay automatically.
+` : `- Developer Test Mode is disabled. Use normal automatic mood detection and ordinary conversation.`}
 
 PERSONALITY SETTINGS:
 Assertiveness ${ctx.behavior.criticism}/100; stubbornness ${ctx.behavior.stubbornness}/100; sarcasm ${ctx.behavior.sarcasm}/100; irritability ${ctx.behavior.irritability}/100; willingness to withdraw ${ctx.behavior.withdrawal}/100.
