@@ -2,19 +2,20 @@ import{useEffect,useRef,useState}from"react";import{Heart,Settings,Send,Trash2,W
 type Msg={id:number;role:"user"|"assistant";content:string;time:number};
 type Mood="neutral"|"happy"|"sad"|"angry"|"affectionate"|"thinking"|"tired"|"surprised";
 const moodMap:Record<Mood,{label:string;image:string}>={
-neutral:{label:"Ausgeglichen",image:"face-front.webp"},
-happy:{label:"Fröhlich",image:"face-three-quarter.webp"},
-sad:{label:"Traurig",image:"face-profile.webp"},
-angry:{label:"Verärgert",image:"face-profile.webp"},
-affectionate:{label:"Zuneigung",image:"face-three-quarter.webp"},
-thinking:{label:"Nachdenklich",image:"face-profile.webp"},
-tired:{label:"Müde",image:"face-front.webp"},
-surprised:{label:"Überrascht",image:"face-three-quarter.webp"}
+neutral:{label:"Ausgeglichen",image:"reaction-placeholder.svg"},
+happy:{label:"Fröhlich",image:"reaction-placeholder.svg"},
+sad:{label:"Traurig",image:"reaction-placeholder.svg"},
+angry:{label:"Verärgert",image:"reaction-placeholder.svg"},
+affectionate:{label:"Zuneigung",image:"reaction-placeholder.svg"},
+thinking:{label:"Nachdenklich",image:"reaction-placeholder.svg"},
+tired:{label:"Müde",image:"reaction-placeholder.svg"},
+surprised:{label:"Überrascht",image:"reaction-placeholder.svg"}
 };
 function detectMood(text:string):Mood{const t=text.toLowerCase();if(/überrasch|wow|echt\\?|wirklich\\?|krass/.test(t))return"surprised";if(/liebe|vermiss|süß|schatz|küss|umarm|❤️|💕/.test(t))return"affectionate";if(/wütend|sauer|ärger|nervt|hasse/.test(t))return"angry";if(/traurig|schlecht|einsam|weine|enttäuscht/.test(t))return"sad";if(/müde|schlafen|erschöpft|kaputt/.test(t))return"tired";if(/denken|überleg|warum|wie funktioniert|was meinst/.test(t))return"thinking";if(/freu|glücklich|super|toll|geschafft|haha|lol/.test(t))return"happy";return"neutral"}
 const initial=()=>{try{return JSON.parse(localStorage.getItem("qiqi.messages")||"[]") as Msg[]}catch{return[]}};
-export default function App(){const[messages,setMessages]=useState<Msg[]>(initial);const[text,setText]=useState("");const[busy,setBusy]=useState(false);const[endpoint,setEndpoint]=useState(localStorage.getItem("qiqi.endpoint")||"http://127.0.0.1:8080");const[model,setModel]=useState(localStorage.getItem("qiqi.model")||"local-model");const[online,setOnline]=useState(false);const[settings,setSettings]=useState(false);const[mood,setMood]=useState<Mood>("neutral");const[err,setErr]=useState("");const bottom=useRef<HTMLDivElement>(null);
+export default function App(){const[messages,setMessages]=useState<Msg[]>(initial);const[text,setText]=useState("");const[busy,setBusy]=useState(false);const[endpoint,setEndpoint]=useState(localStorage.getItem("qiqi.endpoint")||"http://127.0.0.1:8080");const[model,setModel]=useState(localStorage.getItem("qiqi.model")||"local-model");const[online,setOnline]=useState(false);const[settings,setSettings]=useState(false);const[mood,setMood]=useState<Mood>(()=>{const saved=localStorage.getItem("qiqi.mood");return saved&&saved in moodMap?saved as Mood:"neutral"});const[err,setErr]=useState("");const bottom=useRef<HTMLDivElement>(null);
 useEffect(()=>{localStorage.setItem("qiqi.messages",JSON.stringify(messages));bottom.current?.scrollIntoView({behavior:"smooth"});},[messages,busy]);
+useEffect(()=>{localStorage.setItem("qiqi.mood",mood)},[mood]);
 useEffect(()=>{localStorage.setItem("qiqi.endpoint",endpoint);localStorage.setItem("qiqi.model",model);},[endpoint,model]);
 async function ping(){try{const r=await fetch(endpoint.replace(/\/$/,"")+"/v1/models",{signal:AbortSignal.timeout(1500)});setOnline(r.ok)}catch{setOnline(false)}}
 useEffect(()=>{void ping();const t=setInterval(ping,15000);return()=>clearInterval(t)},[endpoint]);
