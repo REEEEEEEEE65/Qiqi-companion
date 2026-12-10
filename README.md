@@ -70,3 +70,7 @@ Standardmodell ist `Qwen3-4B-Q4_K_M` aus `ggml-org/Qwen3-4B-GGUF` (ungefähr 2,5
 
 ## Downloader
 Der Downloader prüft, ob der Server HTTP Byte-Ranges anbietet und versucht dann vier parallele Teil-Downloads. Wenn Range-Downloads nicht funktionieren, fällt er auf einen fortsetzbaren Einzel-Download zurück. Die Fortschrittsanzeige meldet übertragene Daten. Parallele Übertragung hängt von Hugging Face/CDN-Unterstützung und der Verbindung ab und garantiert keine höhere Geschwindigkeit.
+
+
+## Gesprächsstil und NSFW-Modus (Ergänzung)
+Der Persönlichkeitsprompt enthält einen lockeren, jungen Umgangston mit natürlicher deutscher Umgangssprache, ohne das im Charakterprofil festgelegte Alter zu ändern. Der NSFW-Schalter steuert jetzt ausführlichere Prompt-Anweisungen für einvernehmliche erwachsene romantische und erotische Gespräche. Die tatsächliche Umsetzung hängt weiterhin von den Fähigkeiten und eingebauten Grenzen des gewählten Sprachmodells ab; ein Prompt kann Modellverhalten nicht vollständig garantieren.
